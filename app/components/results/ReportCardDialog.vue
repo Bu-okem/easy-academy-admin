@@ -76,6 +76,26 @@ async function submit() {
 const title = computed(() =>
   card.value ? `Report card · ${card.value.studentName}` : 'Report card'
 )
+
+function handlePrint() {
+  if (!card.value) return
+  printReportCard({
+    studentName: card.value.studentName,
+    classSection: card.value.sectionName,
+    termName: card.value.termName,
+    termGpa: card.value.termGpa,
+    isPublished: card.value.isPublished,
+    subjects: card.value.subjects.map((subject) => ({
+      subjectName: subject.subjectName,
+      subjectCode: subject.subjectCode,
+      cumulativeScore: subject.cumulativeScore,
+      letterGrade: subject.letterGrade,
+      teacherRemark: subjectRemarks.value[subject.resultId] ?? subject.teacherRemark,
+    })),
+    formTeacherRemark: formTeacherRemark.value || card.value.formTeacherRemark,
+    principalRemark: principalRemark.value || card.value.principalRemark,
+  })
+}
 </script>
 
 <template>
@@ -192,6 +212,9 @@ const title = computed(() =>
 
     <template #footer>
       <AppButton variant="secondary" @click="open = false">Close</AppButton>
+      <AppButton v-if="card" variant="secondary" @click="handlePrint">
+        Print / Save PDF
+      </AppButton>
       <AppButton
         v-if="canSaveAny"
         :disabled="saving"

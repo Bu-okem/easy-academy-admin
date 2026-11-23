@@ -1180,3 +1180,131 @@ export const updateStaff = mutation({
     return { updated: true }
   },
 })
+
+/** Admin-only full student list for CSV export. */
+export const exportStudents = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireCapability(ctx, 'academics.manage')
+    const [users, sections] = await Promise.all([
+      usersInRole(ctx, 'student').collect(),
+      ctx.db.query('classSections').collect(),
+    ])
+    const sectionNameById = new Map(sections.map((s) => [s._id, s.sectionName]))
+
+    const rows = await Promise.all(
+      users.map(async (user) => {
+        const student = await ctx.db
+          .query('students')
+          .withIndex('by_user', (q) => q.eq('userId', user._id))
+          .first()
+        return {
+          fullName: user.fullName,
+          email: user.email,
+          dateOfBirth: student?.dateOfBirth ?? '',
+          classSection: student?.currentClassSectionId
+            ? (sectionNameById.get(student.currentClassSectionId) ?? '')
+            : '',
+        }
+      })
+    )
+
+    return rows.sort(
+      (a, b) =>
+        a.classSection.localeCompare(b.classSection) || a.fullName.localeCompare(b.fullName)
+    )
+  },
+})
+
+/** Admin-only bulk student CSV import (skips duplicate emails and reports per-row errors). */
+export const importStudentsCsv = mutation({
+  args: {
+    rows: v.array(
+      v.object({
+        fullName: v.string(),
+        email: v.string(),
+        dateOfBirth: v.string(),
+        classSection: v.optional(v.string()),
+      })
+    ),
+  },
+  handler: async (ctx, args) => {
+    await requireCapability(ctx, 'academics.manage')
+    const [sections, calendar] = await Promise.all([
+      ctx.db.query('classSections').collect(),
+      activeYearAndTerm(ctx),
+    ])
+
+    const sectionByLower = new Map(
+      sections.map((section) => [section.sectionName.trim().toLowerCase(), section._id])
+    )
+
+    let inserted = 0
+    let skipped = 0
+    const errors: string[] = []
+
+    for (let index = 0; index < args.rows.length; index++) {
+      const row = args.rows[index]!
+      const rowLabel = `Row ${index + 1}`
+      const fullName = row.fullName.trim()
+      const email = row.email.trim().toLowerCase()
+      const dateOfBirth = row.dateOfBirth.trim()
+
+      if (fullName === '') {
+        errors.push(`${rowLabel}: full name is required.`)
+        continue
+      }
+      if (email === '' || !email.includes('@')) {
+        errors.push(`${rowLabel} (${fullName}): valid email is required.`)
+        continue
+      }
+      if (!isIsoDate(dateOfBirth)) {
+        errors.push(`${rowLabel} (${fullName}): date of birth must be YYYY-MM-DD.`)
+        continue
+      }
+
+      const existing = await ctx.db
+        .query('users')
+        .withIndex('by_email', (q) => q.eq('email', email))
+        .first()
+      if (existing) {
+        skipped++
+        continue
+      }
+
+      let classSectionId: Id<'classSections'> | undefined
+      const rawSection = row.classSection?.trim()
+      if (rawSection) {
+        classSectionId = sectionByLower.get(rawSection.toLowerCase())
+        if (!classSectionId) {
+          errors.push(`${rowLabel} (${fullName}): unknown class section "${rawSection}".`)
+          continue
+        }
+      }
+
+      const userId = await ctx.db.insert('users', {
+        email,
+        fullName,
+        role: 'student',
+        passwordHash: 'managed-by-clerk',
+      })
+      const studentId = await ctx.db.insert('students', {
+        userId,
+        dateOfBirth,
+        currentClassSectionId: classSectionId,
+      })
+
+      if (classSectionId && calendar?.activeYear) {
+        await ctx.db.insert('studentEnrollments', {
+          studentId,
+          classSectionId,
+          academicYearId: calendar.activeYear._id,
+        })
+      }
+
+      inserted++
+    }
+
+    return { inserted, skipped, errors }
+  },
+})

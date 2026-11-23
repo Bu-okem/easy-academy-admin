@@ -123,6 +123,23 @@ watch(reportOpen, (isOpen) => {
   if (!isOpen) reportStudentId.value = null
 })
 
+function exportResultsCsv() {
+  if (!results.value) return
+  const headers = ['Student', 'Class', 'Term', 'Subjects Graded', 'GPA', 'Present', 'Absent', 'Status']
+  const rows = results.value.rows.map((row) => [
+    row.fullName,
+    results.value!.section.name,
+    results.value!.term.name,
+    row.subjects,
+    row.termGpa != null ? row.termGpa.toFixed(2) : '',
+    row.daysPresent ?? '',
+    row.daysAbsent ?? '',
+    row.isPublished ? 'Published' : row.summaryId ? 'Draft' : 'Not calculated',
+  ])
+  const slug = results.value.section.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  downloadCsv(`results-${slug}.csv`, toCsv(headers, rows))
+}
+
 useHead({ title: 'Results' })
 </script>
 
@@ -144,6 +161,13 @@ useHead({ title: 'Results' })
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <AppButton
+          variant="secondary"
+          :disabled="!results || results.rows.length === 0"
+          @click="exportResultsCsv"
+        >
+          Export CSV
+        </AppButton>
         <AppButton
           v-if="can('results.calculate')"
           variant="secondary"

@@ -277,6 +277,26 @@ watch(profileOpen, (isOpen) => {
   }
 })
 
+// --- Students CSV import / export -------------------------------------------
+const convexClient = useConvexClient()
+const importCsvDialog = ref(false)
+const exportingStudents = ref(false)
+
+async function exportStudentsCsv() {
+  if (exportingStudents.value) return
+  exportingStudents.value = true
+  try {
+    const rows = await convexClient.query(api.people.exportStudents, {})
+    const csv = toCsv(
+      ['Full Name', 'Email', 'Date of Birth', 'Class Section'],
+      rows.map((row) => [row.fullName, row.email, row.dateOfBirth, row.classSection])
+    )
+    downloadCsv('students.csv', csv)
+  } finally {
+    exportingStudents.value = false
+  }
+}
+
 // Each tab's table owns its own paginated subscription and is mounted only while
 // its tab is active, so exactly one live query runs at a time and switching tabs
 // starts that list cleanly at page one.
@@ -292,6 +312,10 @@ useHead({ title: 'People' })
 
       <div v-if="can('academics.manage')" class="flex flex-wrap items-center gap-2">
         <template v-if="activeTab === 'students'">
+          <AppButton variant="secondary" :disabled="exportingStudents" @click="exportStudentsCsv">
+            {{ exportingStudents ? 'Exporting…' : 'Export CSV' }}
+          </AppButton>
+          <AppButton variant="secondary" @click="importCsvDialog = true">Import CSV</AppButton>
           <AppButton variant="secondary" :disabled="studentOptions.length === 0 || subjectOptions.length === 0"
             @click="electiveDialog = true">Add elective subject</AppButton>
           <AppButton :disabled="sectionOptions.length === 0" @click="studentDialog = true">Enroll student</AppButton>
@@ -334,6 +358,8 @@ useHead({ title: 'People' })
         @select="openProfile"
       />
     </div>
+
+    <PeopleImportStudentsCsvDialog v-model:open="importCsvDialog" />
 
     <PeopleProfileDialog
       v-if="profileUserId"

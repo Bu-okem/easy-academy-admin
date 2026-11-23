@@ -1,6 +1,14 @@
 import { v } from 'convex/values'
+import type { Id } from './_generated/dataModel'
 import { query } from './_generated/server'
 import { requireCapability } from './lib/access'
+import { activeYearAndTerm } from './lib/calendar'
+import {
+  getAllowedRegisterSectionIdsForTeacher,
+  getAllowedStudentIdsForTeacher,
+  getTeacherRecordForUser,
+  isSystemSubjectCode,
+} from './lib/formTeacher'
 import { attendanceRate, change, weekOfTerm } from '../domain/overview/stats'
 import { attentionItems, describeAttention, severityOf } from '../domain/overview/attention'
 import { attendanceTrend as buildTrend, trendLabel } from '../domain/overview/trend'
@@ -186,5 +194,215 @@ export const attendanceTrend = query({
       ...point,
       label: trendLabel(point.date),
     }))
+  },
+})
+
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const
+
+/** Teacher-specific overview: today's lessons, form class register status, and taught classes/students. */
+export const teacherDashboard = query({
+  args: {},
+  handler: async (ctx) => {
+    const viewer = await requireCapability(ctx, 'overview.view')
+    const calendar = await activeYearAndTerm(ctx)
+    if (!calendar || !calendar.currentTerm) return null
+
+    const term = calendar.currentTerm
+    const year = calendar.activeYear
+    const todayDate = new Date().toISOString().slice(0, 10)
+    const todayDay = DAY_NAMES[new Date().getUTCDay()] ?? 'Monday'
+
+    const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+    const user = await ctx.db.get(viewer.userId as unknown as Id<'users'>)
+
+    if (!teacher) {
+      return {
+        teacherName: user?.fullName ?? 'Teacher',
+        academicYear: year.name,
+        termName: term.name,
+        todayDay,
+        todayDate,
+        taughtStudentCount: 0,
+        taughtClassCount: 0,
+        subjects: [] as string[],
+        formClasses: [] as Array<{
+          sectionId: Id<'classSections'>
+          sectionName: string
+          studentCount: number
+          markedToday: number
+        }>,
+        todayLessons: [] as Array<{
+          id: Id<'timetableSlots'>
+          periodName: string
+          startTime: string
+          endTime: string
+          subjectName: string
+          sectionName: string
+          classroomName: string
+        }>,
+      }
+    }
+
+    const [assignments, allowedStudentIds, registerSectionIds, rawSlots] = await Promise.all([
+      ctx.db
+        .query('teachingAssignments')
+        .withIndex('by_teacher_term', (q) => q.eq('teacherId', teacher._id).eq('termId', term._id))
+        .collect(),
+      getAllowedStudentIdsForTeacher(ctx.db, teacher._id, year._id, term._id),
+      getAllowedRegisterSectionIdsForTeacher(ctx.db, teacher._id, term._id),
+      ctx.db
+        .query('timetableSlots')
+        .withIndex('prevent_teacher_collision', (q) =>
+          q.eq('termId', term._id).eq('teacherId', teacher._id)
+        )
+        .collect(),
+    ])
+
+    const subjectNames = new Set<string>()
+    const taughtSectionIds = new Set<Id<'classSections'>>()
+    await Promise.all(
+      assignments.map(async (assignment) => {
+        const subject = await ctx.db.get(assignment.subjectId)
+        if (subject && !isSystemSubjectCode(subject.code)) {
+          subjectNames.add(subject.name)
+          if (assignment.classSectionId) taughtSectionIds.add(assignment.classSectionId)
+        }
+      })
+    )
+
+    const formClasses = (
+      await Promise.all(
+        [...registerSectionIds].map(async (sectionId) => {
+          const [section, enrollments] = await Promise.all([
+            ctx.db.get(sectionId),
+            ctx.db
+              .query('studentEnrollments')
+              .withIndex('by_class_year', (q) =>
+                q.eq('classSectionId', sectionId).eq('academicYearId', year._id)
+              )
+              .collect(),
+          ])
+          if (!section) return null
+
+          let markedToday = 0
+          await Promise.all(
+            enrollments.map(async (enrolment) => {
+              const record = await ctx.db
+                .query('attendanceRecords')
+                .withIndex('unique_daily_attendance', (q) =>
+                  q
+                    .eq('studentId', enrolment.studentId)
+                    .eq('classSectionId', sectionId)
+                    .eq('attendanceDate', todayDate)
+                )
+                .first()
+              if (record) markedToday++
+            })
+          )
+
+          return {
+            sectionId: section._id,
+            sectionName: section.sectionName,
+            studentCount: enrollments.length,
+            markedToday,
+          }
+        })
+      )
+    )
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort((a, b) => a.sectionName.localeCompare(b.sectionName))
+
+    const todayLessons = (
+      await Promise.all(
+        rawSlots
+          .filter((slot) => slot.dayOfWeek === todayDay)
+          .map(async (slot) => {
+            const [period, subject, section, classroom] = await Promise.all([
+              ctx.db.get(slot.periodId),
+              ctx.db.get(slot.subjectId),
+              ctx.db.get(slot.classSectionId),
+              ctx.db.get(slot.classroomId),
+            ])
+            return {
+              id: slot._id,
+              periodName: period?.name ?? 'Period',
+              startTime: period?.startTime ?? '',
+              endTime: period?.endTime ?? '',
+              subjectName: subject?.name ?? 'Unknown subject',
+              sectionName: section?.sectionName ?? 'Unknown class',
+              classroomName: classroom?.name ?? 'Unknown room',
+            }
+          })
+      )
+    ).sort((a, b) => a.startTime.localeCompare(b.startTime))
+
+    return {
+      teacherName: user?.fullName ?? 'Teacher',
+      academicYear: year.name,
+      termName: term.name,
+      todayDay,
+      todayDate,
+      taughtStudentCount: allowedStudentIds.size,
+      taughtClassCount: taughtSectionIds.size,
+      subjects: [...subjectNames].sort((a, b) => a.localeCompare(b)),
+      formClasses,
+      todayLessons,
+    }
+  },
+})
+
+/** Non-teaching staff overview: directory totals, active calendar, and today's bell schedule summary. */
+export const staffDashboard = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireCapability(ctx, 'overview.view')
+    const calendar = await activeYearAndTerm(ctx)
+    if (!calendar || !calendar.currentTerm) return null
+
+    const term = calendar.currentTerm
+    const year = calendar.activeYear
+    const todayDay = DAY_NAMES[new Date().getUTCDay()] ?? 'Monday'
+
+    const [students, teachers, staff, families, sections, classrooms, periods, allSlots] =
+      await Promise.all([
+        ctx.db.query('users').withIndex('by_role', (q) => q.eq('role', 'student')).collect(),
+        ctx.db.query('users').withIndex('by_role', (q) => q.eq('role', 'teacher')).collect(),
+        ctx.db.query('users').withIndex('by_role', (q) => q.eq('role', 'staff')).collect(),
+        ctx.db.query('users').withIndex('by_role', (q) => q.eq('role', 'parent')).collect(),
+        ctx.db.query('classSections').collect(),
+        ctx.db.query('classrooms').collect(),
+        ctx.db.query('periods').collect(),
+        ctx.db.query('timetableSlots').collect(),
+      ])
+
+    const todayLessonCount = allSlots.filter(
+      (slot) => slot.termId === term._id && slot.dayOfWeek === todayDay
+    ).length
+
+    return {
+      academicYear: year.name,
+      termName: term.name,
+      termStartDate: term.startDate,
+      termEndDate: term.endDate,
+      todayDay,
+      todayLessonCount,
+      counts: {
+        students: students.length,
+        teachers: teachers.length,
+        staff: staff.length,
+        families: families.length,
+        sections: sections.length,
+        classrooms: classrooms.length,
+      },
+      periods: [...periods]
+        .sort((a, b) => a.startTime.localeCompare(b.startTime))
+        .map((period) => ({
+          id: period._id,
+          name: period.name,
+          startTime: period.startTime,
+          endTime: period.endTime,
+          isBreak: period.isBreak,
+        })),
+    }
   },
 })
