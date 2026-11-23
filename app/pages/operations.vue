@@ -39,7 +39,7 @@ const selectedSection = ref<string>(
 const date = ref(new Date().toISOString().slice(0, 10))
 const teacherId = ref('')
 
-const { data: sections } = useConvexQuery(api.timetable.sections)
+const { data: sections } = useConvexQuery(api.operations.registerSections)
 const { data: teachers } = useConvexQuery(api.people.teacherOptions)
 const { data: register, isPending } = useConvexQuery(
   api.operations.register,
@@ -169,7 +169,7 @@ useHead({ title: 'Operations' })
       <div v-if="isPending" class="h-64 animate-pulse rounded-lg bg-surface shadow-card" aria-busy="true" />
 
       <EmptyState v-else-if="!register" icon="calendar"
-        message="No academic year is active yet. Create one and mark it active to take a register." />
+        message="You are not assigned as a form teacher or substitute attendance recorder for any class this term." />
 
       <EmptyState v-else-if="register.students.length === 0" icon="users"
         message="Nobody is enrolled in this class, so there is no register to take." />

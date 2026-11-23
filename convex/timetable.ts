@@ -2,7 +2,7 @@ import { ConvexError, v } from 'convex/values'
 import { mutation, query } from './_generated/server'
 import { requireCapability } from './lib/access'
 import { activeTerm } from './lib/calendar'
-import { FORM_TEACHER_SUBJECT_CODE } from './lib/formTeacher'
+import { isSystemSubjectCode } from './lib/formTeacher'
 import { convexTimetableRepository } from './adapters/timetable'
 import { toConvexId } from './adapters/ids'
 import { asId } from '../domain/ids'
@@ -118,7 +118,7 @@ export const placementOptions = query({
             ctx.db.get(assignment.subjectId),
             ctx.db.get(assignment.teacherId),
           ])
-          if (subject?.code === FORM_TEACHER_SUBJECT_CODE) return null
+          if (isSystemSubjectCode(subject?.code)) return null
           const user = teacher ? await ctx.db.get(teacher.userId) : null
 
           return {

@@ -4,6 +4,7 @@
 definePageMeta({ layout: false })
 
 type AuthMode = 'sign-in' | 'activate' | 'reset'
+type SignInStep = 'credentials' | 'verify-second-factor'
 type ActivateStep = 'credentials' | 'verify-email'
 type ResetStep = 'request' | 'confirm'
 
@@ -21,6 +22,7 @@ const redirect = computed(() => {
 })
 
 const mode = ref<AuthMode>(route.query.mode === 'activate' ? 'activate' : 'sign-in')
+const signInStep = ref<SignInStep>('credentials')
 const activateStep = ref<ActivateStep>('credentials')
 const resetStep = ref<ResetStep>('request')
 
@@ -44,6 +46,7 @@ watch(
 
 function switchMode(next: AuthMode) {
   mode.value = next
+  signInStep.value = 'credentials'
   activateStep.value = 'credentials'
   resetStep.value = 'request'
   verificationCode.value = ''
@@ -95,7 +98,47 @@ async function handleSignIn() {
       return
     }
 
-    errorMessage.value = 'Additional verification is required for this account.'
+    if (result.status === 'needs_second_factor') {
+      const emailFactor = result.supportedSecondFactors?.find(
+        (factor) => factor.strategy === 'email_code'
+      )
+      if (emailFactor && 'emailAddressId' in emailFactor) {
+        await signIn.value.prepareSecondFactor({
+          strategy: 'email_code',
+          emailAddressId: emailFactor.emailAddressId,
+        })
+        verificationCode.value = ''
+        signInStep.value = 'verify-second-factor'
+        return
+      }
+    }
+
+    errorMessage.value =
+      'Additional verification is required for this account. Please contact your administrator or try another sign-in method.'
+  } catch (error) {
+    errorMessage.value = extractClerkError(error)
+  } finally {
+    isSubmitting.value = false
+  }
+}
+
+async function handleVerifySecondFactor() {
+  if (!isSignInLoaded.value || !signIn.value || isSubmitting.value) return
+  errorMessage.value = null
+  isSubmitting.value = true
+  try {
+    const result = await signIn.value.attemptSecondFactor({
+      strategy: 'email_code',
+      code: verificationCode.value.trim(),
+    })
+
+    if (result.status === 'complete' && result.createdSessionId) {
+      await setSignInActive.value?.({ session: result.createdSessionId })
+      await navigateTo(redirect.value)
+      return
+    }
+
+    errorMessage.value = 'Verification could not be completed. Please try again.'
   } catch (error) {
     errorMessage.value = extractClerkError(error)
   } finally {
@@ -326,8 +369,12 @@ useHead({
         </div>
       </template>
 
-      <!-- Sign in -->
-      <form v-if="mode === 'sign-in'" class="flex flex-col gap-4" @submit.prevent="handleSignIn">
+      <!-- Sign in: step 1 (credentials) -->
+      <form
+        v-if="mode === 'sign-in' && signInStep === 'credentials'"
+        class="flex flex-col gap-4"
+        @submit.prevent="handleSignIn"
+      >
         <div>
           <label
             for="signin-email"
@@ -391,6 +438,53 @@ useHead({
         >
           {{ isSubmitting ? 'Signing in…' : 'Sign in' }}
         </AppButton>
+      </form>
+
+      <!-- Sign in: step 2 (email verification code / Client Trust) -->
+      <form
+        v-else-if="mode === 'sign-in'"
+        class="flex flex-col gap-4"
+        @submit.prevent="handleVerifySecondFactor"
+      >
+        <p class="text-body text-ink-secondary">
+          Enter the verification code sent to
+          <strong class="font-medium text-ink">{{ email }}</strong> to confirm this sign-in.
+        </p>
+
+        <div>
+          <label
+            for="signin-2fa-code"
+            class="block text-badge font-semibold uppercase tracking-wide text-ink-secondary"
+          >
+            Verification code
+          </label>
+          <input
+            id="signin-2fa-code"
+            v-model="verificationCode"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            required
+            placeholder="6-digit code"
+            class="mt-1.5 w-full rounded-sm border border-hairline bg-surface px-3 py-2 text-body tracking-widest text-ink focus:border-brass focus:outline-none"
+          />
+        </div>
+
+        <AppButton
+          type="submit"
+          class="mt-1 w-full justify-center"
+          :disabled="!isSignInLoaded || isSubmitting"
+        >
+          {{ isSubmitting ? 'Verifying…' : 'Verify & sign in' }}
+        </AppButton>
+
+        <button
+          type="button"
+          class="text-center text-caption text-ink-secondary hover:text-ink"
+          @click="signInStep = 'credentials'"
+        >
+          Back to sign in
+        </button>
       </form>
 
       <!-- Set / reset password: step 1 -->

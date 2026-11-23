@@ -109,70 +109,77 @@ function openCell(day: Day, period: { id: string; name: string; isBreak: boolean
 
         <thead>
           <tr class="border-b border-hairline">
-            <th scope="col" class="w-36 px-4 py-3 text-left text-caption font-semibold text-ink-secondary">
-              Period
+            <th scope="col" class="w-32 px-4 py-3 text-left text-caption font-semibold text-ink-secondary">
+              Day
             </th>
             <th
-              v-for="day in days"
-              :key="day"
+              v-for="period in grid.periods"
+              :key="period.id"
               scope="col"
               class="px-3 py-3 text-left text-caption font-semibold text-ink-secondary"
-            >{{ day }}</th>
+              :class="period.isBreak ? 'w-20 bg-page text-center' : 'min-w-[140px]'"
+            >
+              <span class="block text-ink">{{ period.name }}</span>
+              <span class="block font-normal tabular-nums text-ink-secondary">
+                {{ period.startTime }}–{{ period.endTime }}
+              </span>
+            </th>
           </tr>
         </thead>
 
         <tbody>
           <tr
-            v-for="period in grid.periods"
-            :key="period.id"
+            v-for="(day, dayIndex) in days"
+            :key="day"
             class="border-b border-hairline last:border-b-0"
           >
-            <th scope="row" class="px-4 py-2 text-left align-top">
-              <span class="block text-body font-medium text-ink">{{ period.name }}</span>
-              <span class="block text-caption text-ink-secondary">
-                {{ period.startTime }}–{{ period.endTime }}
-              </span>
+            <th scope="row" class="px-4 py-3 text-left align-middle font-medium text-ink">
+              {{ day }}
             </th>
 
-            <!-- A break is one band across the week, not six placeable cells. -->
-            <td
-              v-if="period.isBreak"
-              :colspan="days.length"
-              class="bg-page px-4 py-2 text-caption text-ink-secondary"
-            >
-              {{ period.name }}
-            </td>
-
-            <td v-for="day in days" v-else :key="day" class="p-1 align-top">
-              <button
-                type="button"
-                :disabled="!can('timetable.manage')"
-                class="flex h-full min-h-[56px] w-full flex-col justify-center rounded-sm px-2 py-1.5 text-left transition-colors disabled:cursor-default"
-                :class="
-                  slotAt(day, period.id)
-                    ? can('timetable.manage')
-                      ? 'bg-brass-tint/60 hover:bg-brass-tint'
-                      : 'bg-brass-tint/60'
-                    : can('timetable.manage')
-                      ? 'text-ink-disabled hover:bg-page'
-                      : 'text-ink-disabled'
-                "
-                @click="openCell(day, period)"
+            <template v-for="period in grid.periods" :key="period.id">
+              <!-- A break is one vertical band across the week, not placeable cells. -->
+              <td
+                v-if="period.isBreak && dayIndex === 0"
+                :rowspan="days.length"
+                class="border-x border-hairline bg-page px-2 py-3 text-center align-middle text-caption font-medium text-ink-secondary"
               >
-                <template v-if="slotAt(day, period.id)">
-                  <span class="text-body font-medium text-ink">
-                    {{ slotAt(day, period.id)!.subject }}
-                  </span>
-                  <span class="text-caption text-ink-secondary">
-                    {{ slotAt(day, period.id)!.teacher }}
-                  </span>
-                  <span class="text-caption text-ink-secondary">
-                    {{ slotAt(day, period.id)!.classroom }}
-                  </span>
-                </template>
-                <span v-else-if="can('timetable.manage')" class="text-caption">+</span>
-              </button>
-            </td>
+                <span class="inline-block [writing-mode:vertical-rl] rotate-180 tracking-wide">
+                  {{ period.name }}
+                </span>
+              </td>
+
+              <td v-else-if="!period.isBreak" class="p-1 align-top">
+                <button
+                  type="button"
+                  :disabled="!can('timetable.manage')"
+                  class="flex h-full min-h-[68px] w-full flex-col justify-center rounded-sm px-2.5 py-2 text-left transition-colors disabled:cursor-default"
+                  :class="
+                    slotAt(day, period.id)
+                      ? can('timetable.manage')
+                        ? 'bg-brass-tint/60 hover:bg-brass-tint'
+                        : 'bg-brass-tint/60'
+                      : can('timetable.manage')
+                        ? 'text-ink-disabled hover:bg-page'
+                        : 'text-ink-disabled'
+                  "
+                  @click="openCell(day, period)"
+                >
+                  <template v-if="slotAt(day, period.id)">
+                    <span class="text-body font-medium text-ink">
+                      {{ slotAt(day, period.id)!.subject }}
+                    </span>
+                    <span class="text-caption text-ink-secondary">
+                      {{ slotAt(day, period.id)!.teacher }}
+                    </span>
+                    <span class="text-caption text-ink-secondary">
+                      {{ slotAt(day, period.id)!.classroom }}
+                    </span>
+                  </template>
+                  <span v-else-if="can('timetable.manage')" class="text-caption">+</span>
+                </button>
+              </td>
+            </template>
           </tr>
         </tbody>
       </table>

@@ -1,6 +1,7 @@
 import { ConvexError, v } from 'convex/values'
 import { mutation } from './_generated/server'
 import { requireCapability } from './lib/access'
+import { getAllowedRegisterSectionIdsForTeacher, getTeacherRecordForUser } from './lib/formTeacher'
 import { convexAttendanceRepository } from './adapters/attendance'
 import { asId } from '../domain/ids'
 import {
@@ -28,7 +29,19 @@ export const record = mutation({
     remarks: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireCapability(ctx, 'register.take')
+    const viewer = await requireCapability(ctx, 'register.take')
+    if (viewer.role === 'teacher') {
+      const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as any)
+      const allowed = teacher
+        ? await getAllowedRegisterSectionIdsForTeacher(ctx.db, teacher._id, args.termId)
+        : new Set()
+      if (!allowed.has(args.classSectionId)) {
+        throw new ConvexError({
+          code: 'forbidden',
+          message: 'Only the form teacher or an authorized substitute can mark attendance for this class.',
+        })
+      }
+    }
     const result = await recordAttendance(convexAttendanceRepository(ctx.db), {
       studentId: asId(args.studentId),
       classSectionId: asId(args.classSectionId),

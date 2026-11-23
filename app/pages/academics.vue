@@ -41,6 +41,7 @@ const { mutate: deletePeriod } = useConvexMutation(api.academics.deletePeriod)
 const { mutate: createGradingBand } = useConvexMutation(api.academics.createGradingBand)
 const { mutate: deleteGradingBand } = useConvexMutation(api.academics.deleteGradingBand)
 const { mutate: setFormTeacher } = useConvexMutation(api.academics.setFormTeacher)
+const { mutate: setRegisterDelegates } = useConvexMutation(api.academics.setRegisterDelegates)
 
 const problem = ref<string | null>(null)
 
@@ -190,15 +191,18 @@ const formTeacherDialog = ref(false)
 const formTeacherSectionId = ref<Id<'classSections'> | null>(null)
 const formTeacherSectionName = ref('')
 const formTeacherId = ref('')
+const delegateTeacherIds = ref<string[]>([])
 
 function openFormTeacherDialog(section: {
   id: Id<'classSections'>
   name: string
   formTeacher: { id: Id<'teachers'>; name: string } | null
+  registerDelegates: Array<{ id: Id<'teachers'>; name: string }>
 }) {
   formTeacherSectionId.value = section.id
   formTeacherSectionName.value = section.name
   formTeacherId.value = section.formTeacher?.id ?? ''
+  delegateTeacherIds.value = section.registerDelegates.map((d) => d.id)
   problem.value = null
   formTeacherDialog.value = true
 }
@@ -206,11 +210,16 @@ function openFormTeacherDialog(section: {
 const saveFormTeacher = () => {
   if (!formTeacherSectionId.value) return
   return attempt(
-    () =>
-      setFormTeacher({
+    async () => {
+      await setFormTeacher({
         classSectionId: formTeacherSectionId.value!,
         teacherId: formTeacherId.value ? (formTeacherId.value as Id<'teachers'>) : null,
-      }),
+      })
+      await setRegisterDelegates({
+        classSectionId: formTeacherSectionId.value!,
+        teacherIds: delegateTeacherIds.value as Id<'teachers'>[],
+      })
+    },
     () => (formTeacherDialog.value = false)
   )
 }
@@ -472,6 +481,9 @@ useHead({ title: 'Academics' })
               <span class="font-medium text-ink">{{ section.name }}</span>
               <span class="text-caption text-ink-secondary">
                 · {{ section.formTeacher ? section.formTeacher.name : 'Assign form teacher' }}
+                <template v-if="section.registerDelegates.length > 0">
+                  (+{{ section.registerDelegates.length }} sub)
+                </template>
               </span>
             </button>
           </div>
@@ -788,10 +800,26 @@ useHead({ title: 'Academics' })
           placeholder="Choose a teacher"
           :options="teacherOptions"
         />
-        <p class="text-caption text-ink-secondary">
-          The form teacher is selected by default in the Recorded by dropdown when taking
-          attendance for this class. Part-time or specialist teachers do not need a class.
-        </p>
+        <div>
+          <p class="mb-1.5 text-caption font-medium text-ink-secondary">
+            Substitute attendance permission (in absence of form teacher)
+          </p>
+          <div class="max-h-44 overflow-y-auto rounded-sm border border-hairline bg-page p-2">
+            <label
+              v-for="teacher in teachers ?? []"
+              :key="teacher.id"
+              class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-body text-ink hover:bg-surface"
+            >
+              <input
+                v-model="delegateTeacherIds"
+                :value="teacher.id"
+                type="checkbox"
+                class="h-4 w-4 rounded border-hairline accent-brass"
+              >
+              <span>{{ teacher.name }}</span>
+            </label>
+          </div>
+        </div>
         <p v-if="problem" class="rounded-sm bg-negative-bg px-3 py-2 text-caption text-negative-text">
           {{ problem }}
         </p>

@@ -3,18 +3,24 @@ import { api } from '~~/convex/_generated/api'
 import type { Id } from '~~/convex/_generated/dataModel'
 import type { TabDefinition } from '~/components/AppTabs.vue'
 
-const tabs = [
+const allTabs = [
   { key: 'students', label: 'Students' },
   { key: 'teachers', label: 'Teachers' },
   { key: 'staff', label: 'Staff' },
   { key: 'families', label: 'Families' },
 ] as const satisfies readonly TabDefinition[]
 
-type TabKey = (typeof tabs)[number]['key']
+type TabKey = (typeof allTabs)[number]['key']
 
 const route = useRoute()
 const router = useRouter()
-const { can } = useViewer()
+const { can, role } = useViewer()
+
+const tabs = computed(() =>
+  role.value === 'teacher'
+    ? allTabs.filter((tab) => tab.key === 'students' || tab.key === 'families')
+    : [...allTabs]
+)
 
 // The tab lives in the URL so a view can be linked, bookmarked and survive a
 // refresh - an administrator sharing "the staff list" should not send a
@@ -22,7 +28,7 @@ const { can } = useViewer()
 const activeTab = computed<TabKey>({
   get() {
     const raw = Array.isArray(route.query.tab) ? route.query.tab[0] : route.query.tab
-    return tabs.some((tab) => tab.key === raw) ? (raw as TabKey) : 'students'
+    return tabs.value.some((tab) => tab.key === raw) ? (raw as TabKey) : 'students'
   },
   set(key) {
     router.replace({ query: { ...route.query, tab: key } })

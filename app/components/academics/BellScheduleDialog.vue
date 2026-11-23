@@ -499,7 +499,7 @@ async function submit(clearExistingSlots = false) {
         :disabled="isPending"
         @click="submit(true)"
       >
-        {{ isPending ? 'Rebuilding…' : 'Clear lessons & rebuild' }}
+        {{ isPending ? 'Applying…' : 'Remove affected lessons & apply' }}
       </AppButton>
       <AppButton
         v-else

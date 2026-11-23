@@ -1,8 +1,13 @@
 import { ConvexError, v } from 'convex/values'
+import type { Id } from './_generated/dataModel'
 import { mutation, query } from './_generated/server'
 import { requireCapability } from './lib/access'
 import { activeTerm } from './lib/calendar'
-import { getFormTeacherForSection } from './lib/formTeacher'
+import {
+  getAllowedRegisterSectionIdsForTeacher,
+  getFormTeacherForSection,
+  getTeacherRecordForUser,
+} from './lib/formTeacher'
 import { convexAttendanceRepository } from './adapters/attendance'
 import { convexBehaviorRepository } from './adapters/behavior'
 import { asId } from '../domain/ids'
@@ -24,20 +29,60 @@ const status = v.union(
  * been recorded for them. Students with no entry come back with a null status,
  * which the screen shows as not yet marked rather than as present.
  */
+export const registerSections = query({
+  args: {},
+  handler: async (ctx) => {
+    const viewer = await requireCapability(ctx, 'register.take')
+    const allSections = await ctx.db.query('classSections').collect()
+    const sorted = [...allSections].sort((a, b) => a.sectionName.localeCompare(b.sectionName))
+
+    if (viewer.role !== 'teacher') {
+      return sorted.map((section) => ({ id: section._id, name: section.sectionName }))
+    }
+
+    const term = await activeTerm(ctx)
+    const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+    if (!term || !teacher) return []
+
+    const allowed = await getAllowedRegisterSectionIdsForTeacher(ctx.db, teacher._id, term._id)
+    return sorted
+      .filter((section) => allowed.has(section._id))
+      .map((section) => ({ id: section._id, name: section.sectionName }))
+  },
+})
+
 export const register = query({
   args: {
     classSectionId: v.optional(v.id('classSections')),
     attendanceDate: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireCapability(ctx, 'register.take')
+    const viewer = await requireCapability(ctx, 'register.take')
     const term = await activeTerm(ctx)
     if (!term) return null
 
-    const allSections = await ctx.db.query('classSections').collect()
-    const section = args.classSectionId
-      ? await ctx.db.get(args.classSectionId)
-      : [...allSections].sort((a, b) => a.sectionName.localeCompare(b.sectionName))[0]
+    const allSections = (await ctx.db.query('classSections').collect()).sort((a, b) =>
+      a.sectionName.localeCompare(b.sectionName)
+    )
+
+    let section = args.classSectionId ? await ctx.db.get(args.classSectionId) : allSections[0] ?? null
+
+    if (viewer.role === 'teacher') {
+      const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+      if (!teacher) return null
+      const allowed = await getAllowedRegisterSectionIdsForTeacher(ctx.db, teacher._id, term._id)
+      if (args.classSectionId) {
+        if (!allowed.has(args.classSectionId)) {
+          throw new ConvexError({
+            code: 'forbidden',
+            message: 'You can only view the register for your form class or classes you have substitute permission for.',
+          })
+        }
+      } else {
+        section = allSections.find((item) => allowed.has(item._id)) ?? null
+      }
+    }
+
     if (!section) return null
 
     const attendanceDate = args.attendanceDate ?? new Date().toISOString().slice(0, 10)
@@ -107,9 +152,22 @@ export const takeRegister = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    await requireCapability(ctx, 'register.take')
+    const viewer = await requireCapability(ctx, 'register.take')
     const term = await activeTerm(ctx)
     if (!term) throw new ConvexError({ code: 'noActiveTerm', message: 'No term is active.' })
+
+    if (viewer.role === 'teacher') {
+      const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+      const allowed = teacher
+        ? await getAllowedRegisterSectionIdsForTeacher(ctx.db, teacher._id, term._id)
+        : new Set()
+      if (!allowed.has(args.classSectionId)) {
+        throw new ConvexError({
+          code: 'forbidden',
+          message: 'Only the form teacher or an authorized substitute can mark attendance for this class.',
+        })
+      }
+    }
 
     const result = await recordClassRegister(convexAttendanceRepository(ctx.db), {
       classSectionId: asId(args.classSectionId),

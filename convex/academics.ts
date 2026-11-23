@@ -4,8 +4,10 @@ import { requireCapability } from './lib/access'
 import { activeTerm } from './lib/calendar'
 import {
   ensureFormTeacherSubject,
-  FORM_TEACHER_SUBJECT_CODE,
+  ensureRegisterDelegateSubject,
   getFormTeacherForSection,
+  getRegisterDelegatesForSection,
+  isSystemSubjectCode,
 } from './lib/formTeacher'
 import { convexAcademicsRepository } from './adapters/academics'
 import { asId } from '../domain/ids'
@@ -90,6 +92,9 @@ export const overview = query({
                 formTeacher: term
                   ? await getFormTeacherForSection(ctx.db, section._id, term._id)
                   : null,
+                registerDelegates: term
+                  ? await getRegisterDelegatesForSection(ctx.db, section._id, term._id)
+                  : [],
               }))
             ),
           }
@@ -108,7 +113,7 @@ export const overview = query({
     return {
       years: withTerms.sort((a, b) => b.name.localeCompare(a.name)),
       subjects: subjects
-        .filter((subject) => subject.code !== FORM_TEACHER_SUBJECT_CODE)
+        .filter((subject) => !isSystemSubjectCode(subject.code))
         .map((subject) => ({ id: subject._id, name: subject.name, code: subject.code }))
         .sort((a, b) => a.name.localeCompare(b.name)),
       gradeLevels,
@@ -383,24 +388,60 @@ async function replaceBellSchedulePeriods(
     ctx.db.query('periods').collect(),
   ])
 
-  if (existingSlots.length > 0 && !clearExistingSlots) {
+  const existingTeaching = [...existingPeriods]
+    .filter((period) => !period.isBreak)
+    .sort((a, b) => a.startTime.localeCompare(b.startTime))
+  const existingBreaks = existingPeriods.filter((period: { isBreak: boolean }) => period.isBreak)
+
+  const nextTeaching = periods.filter((period) => !period.isBreak)
+  const nextBreaks = periods.filter((period) => period.isBreak)
+
+  const removedTeaching = existingTeaching.slice(nextTeaching.length)
+  const removedPeriodIds = new Set([
+    ...removedTeaching.map((period) => period._id),
+    ...existingBreaks.map((period: { _id: string }) => period._id),
+  ])
+
+  const affectedSlots = existingSlots.filter((slot: { periodId: string }) =>
+    removedPeriodIds.has(slot.periodId)
+  )
+
+  if (affectedSlots.length > 0 && !clearExistingSlots) {
     throw new ConvexError({
       code: 'scheduleInUse',
-      message: `${existingSlots.length} placed lesson(s) exist on the timetable. Confirm to clear existing lessons and rebuild the bell schedule.`,
+      message: `Reducing to ${nextTeaching.length} class(es) per day would remove ${affectedSlots.length} placed lesson(s) in the removed trailing period(s). Confirm to remove those lessons and apply the schedule.`,
     })
   }
 
-  for (const slot of existingSlots) {
+  for (const slot of affectedSlots) {
     await ctx.db.delete(slot._id)
   }
-  for (const period of existingPeriods) {
+
+  // Patch existing teaching periods in place so placed timetableSlots keep valid periodIds.
+  const reuseCount = Math.min(existingTeaching.length, nextTeaching.length)
+  for (let i = 0; i < reuseCount; i++) {
+    await ctx.db.patch(existingTeaching[i]._id, nextTeaching[i])
+  }
+
+  for (let i = reuseCount; i < nextTeaching.length; i++) {
+    await ctx.db.insert('periods', nextTeaching[i])
+  }
+
+  for (const period of removedTeaching) {
     await ctx.db.delete(period._id)
   }
-  for (const period of periods) {
+  for (const period of existingBreaks) {
+    await ctx.db.delete(period._id)
+  }
+  for (const period of nextBreaks) {
     await ctx.db.insert('periods', period)
   }
 
-  return { createdCount: periods.length, clearedSlots: existingSlots.length }
+  return {
+    createdCount: periods.length,
+    preservedSlots: existingSlots.length - affectedSlots.length,
+    clearedSlots: affectedSlots.length,
+  }
 }
 
 export const generateBellSchedule = mutation({
@@ -521,5 +562,57 @@ export const setFormTeacher = mutation({
     }
 
     return { updated: true }
+  },
+})
+
+export const setRegisterDelegates = mutation({
+  args: {
+    classSectionId: v.id('classSections'),
+    teacherIds: v.array(v.id('teachers')),
+  },
+  handler: async (ctx, args) => {
+    await requireCapability(ctx, 'academics.manage')
+    const term = await activeTerm(ctx)
+    if (!term) {
+      throw new ConvexError({ code: 'noActiveTerm', message: 'No active term is available.' })
+    }
+
+    const section = await ctx.db.get(args.classSectionId)
+    if (!section) {
+      throw new ConvexError({ code: 'notFound', message: 'Class section not found.' })
+    }
+
+    const uniqueTeacherIds = [...new Set(args.teacherIds)]
+    for (const teacherId of uniqueTeacherIds) {
+      const teacher = await ctx.db.get(teacherId)
+      if (!teacher) {
+        throw new ConvexError({ code: 'notFound', message: 'Teacher not found.' })
+      }
+    }
+
+    const delegateSubjectId = await ensureRegisterDelegateSubject(ctx.db)
+    const existing = await ctx.db
+      .query('teachingAssignments')
+      .withIndex('by_class_term', (q) =>
+        q.eq('classSectionId', args.classSectionId).eq('termId', term._id)
+      )
+      .collect()
+
+    for (const row of existing) {
+      if (row.subjectId === delegateSubjectId) {
+        await ctx.db.delete(row._id)
+      }
+    }
+
+    for (const teacherId of uniqueTeacherIds) {
+      await ctx.db.insert('teachingAssignments', {
+        teacherId,
+        subjectId: delegateSubjectId,
+        classSectionId: args.classSectionId,
+        termId: term._id,
+      })
+    }
+
+    return { updated: true, count: uniqueTeacherIds.length }
   },
 })
