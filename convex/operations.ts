@@ -2,9 +2,11 @@ import { ConvexError, v } from 'convex/values'
 import type { Id } from './_generated/dataModel'
 import { mutation, query } from './_generated/server'
 import { requireCapability } from './lib/access'
+import { checkAttendanceDateAllowed } from './lib/attendanceDay'
 import { activeTerm } from './lib/calendar'
 import {
   getAllowedRegisterSectionIdsForTeacher,
+  getAllowedStudentIdsForTeacher,
   getFormTeacherForSection,
   getTeacherRecordForUser,
 } from './lib/formTeacher'
@@ -118,13 +120,21 @@ export const register = query({
       })
     )
 
-    const formTeacher = await getFormTeacherForSection(ctx.db, section._id, term._id)
+    const [formTeacher, dateCheck] = await Promise.all([
+      getFormTeacherForSection(ctx.db, section._id, term._id),
+      checkAttendanceDateAllowed(ctx.db, {
+        termId: term._id,
+        classSectionId: section._id,
+        attendanceDate,
+      }),
+    ])
 
     return {
       section: { id: section._id, name: section.sectionName },
       term: { id: term._id, name: term.name, startDate: term.startDate, endDate: term.endDate },
       attendanceDate,
       formTeacher,
+      attendanceBlockedReason: dateCheck.allowed ? null : dateCheck.reason,
       alreadyTaken: students.some((student) => student.status !== null),
       students: students.sort((a, b) => a.fullName.localeCompare(b.fullName)),
     }
@@ -169,6 +179,18 @@ export const takeRegister = mutation({
       }
     }
 
+    const dateCheck = await checkAttendanceDateAllowed(ctx.db, {
+      termId: term._id,
+      classSectionId: args.classSectionId,
+      attendanceDate: args.attendanceDate,
+    })
+    if (!dateCheck.allowed) {
+      throw new ConvexError({
+        code: dateCheck.code,
+        message: dateCheck.reason,
+      })
+    }
+
     const result = await recordClassRegister(convexAttendanceRepository(ctx.db), {
       classSectionId: asId(args.classSectionId),
       teacherId: asId(args.teacherId),
@@ -199,11 +221,19 @@ export const takeRegister = mutation({
 export const behavior = query({
   args: { classSectionId: v.optional(v.id('classSections')) },
   handler: async (ctx, { classSectionId }) => {
-    await requireCapability(ctx, 'register.take')
+    const viewer = await requireCapability(ctx, 'register.take')
     const term = await activeTerm(ctx)
     if (!term) return null
 
-    const enrolments = classSectionId
+    let allowedStudentIds: Set<Id<'students'>> | null = null
+    if (viewer.role === 'teacher') {
+      const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+      allowedStudentIds = teacher
+        ? await getAllowedStudentIdsForTeacher(ctx.db, teacher._id, term.academicYearId, term._id)
+        : new Set<Id<'students'>>()
+    }
+
+    const rawEnrolments = classSectionId
       ? await ctx.db
           .query('studentEnrollments')
           .withIndex('by_class_year', (q) =>
@@ -214,6 +244,10 @@ export const behavior = query({
           .query('studentEnrollments')
           .withIndex('by_year', (q) => q.eq('academicYearId', term.academicYearId))
           .collect()
+
+    const enrolments = allowedStudentIds
+      ? rawEnrolments.filter((enrolment) => allowedStudentIds!.has(enrolment.studentId))
+      : rawEnrolments
 
     const studentMap = new Map<
       string,

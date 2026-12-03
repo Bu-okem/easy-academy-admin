@@ -56,14 +56,7 @@ function switchMode(next: AuthMode) {
 }
 
 function extractClerkError(error: unknown): string {
-  if (error && typeof error === 'object' && 'errors' in error) {
-    const errors = (error as { errors?: Array<{ longMessage?: string; message?: string }> }).errors
-    const first = errors?.[0]
-    if (first?.longMessage) return first.longMessage
-    if (first?.message) return first.message
-  }
-  if (error instanceof Error && error.message) return error.message
-  return 'Could not complete authentication. Please check your details and try again.'
+  return formatAuthError(error)
 }
 
 async function handleGoogleAuth() {

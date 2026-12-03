@@ -140,6 +140,49 @@ function exportResultsCsv() {
   downloadCsv(`results-${slug}.csv`, toCsv(headers, rows))
 }
 
+const convexClient = useConvexClient()
+const printingPack = ref(false)
+async function printClassPack() {
+  if (!results.value || printingPack.value) return
+  printingPack.value = true
+  problem.value = null
+  try {
+    const pack = await convexClient.query(api.results.classReportCards, {
+      classSectionId: results.value.section.id,
+    })
+    if (!pack || pack.cards.length === 0) {
+      problem.value = 'No report cards are available to print for this class.'
+      return
+    }
+    printReportCards(
+      pack.cards.map((card) => ({
+        studentName: card.studentName,
+        classSection: card.sectionName,
+        academicYear: card.academicYear,
+        termName: card.termName,
+        termGpa: card.termGpa,
+        isPublished: card.isPublished,
+        presentDays: card.daysPresent,
+        absentDays: card.daysAbsent,
+        subjects: card.subjects.map((subject) => ({
+          subjectName: subject.subjectName,
+          subjectCode: subject.subjectCode,
+          cumulativeScore: subject.cumulativeScore,
+          letterGrade: subject.letterGrade,
+          teacherRemark: subject.teacherRemark,
+        })),
+        formTeacherRemark: card.formTeacherRemark,
+        principalRemark: card.principalRemark,
+      })),
+      `Report Cards — ${pack.sectionName} (${pack.termName})`
+    )
+  } catch (error) {
+    problem.value = messageFrom(error)
+  } finally {
+    printingPack.value = false
+  }
+}
+
 useHead({ title: 'Results' })
 </script>
 
@@ -161,6 +204,13 @@ useHead({ title: 'Results' })
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <AppButton
+          variant="secondary"
+          :disabled="printingPack || !results || results.rows.length === 0"
+          @click="printClassPack"
+        >
+          {{ printingPack ? 'Preparing PDF…' : 'Print class pack' }}
+        </AppButton>
         <AppButton
           variant="secondary"
           :disabled="!results || results.rows.length === 0"

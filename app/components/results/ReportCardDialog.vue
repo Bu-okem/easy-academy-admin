@@ -82,9 +82,12 @@ function handlePrint() {
   printReportCard({
     studentName: card.value.studentName,
     classSection: card.value.sectionName,
+    academicYear: card.value.academicYear,
     termName: card.value.termName,
     termGpa: card.value.termGpa,
     isPublished: card.value.isPublished,
+    presentDays: card.value.daysPresent,
+    absentDays: card.value.daysAbsent,
     subjects: card.value.subjects.map((subject) => ({
       subjectName: subject.subjectName,
       subjectCode: subject.subjectCode,

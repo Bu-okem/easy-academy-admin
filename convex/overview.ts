@@ -2,6 +2,7 @@ import { v } from 'convex/values'
 import type { Id } from './_generated/dataModel'
 import { query } from './_generated/server'
 import { requireCapability } from './lib/access'
+import { checkAttendanceDateAllowed } from './lib/attendanceDay'
 import { activeYearAndTerm } from './lib/calendar'
 import {
   getAllowedRegisterSectionIdsForTeacher,
@@ -120,39 +121,48 @@ export const attention = query({
   args: {},
   handler: async (ctx) => {
     await requireCapability(ctx, 'overview.view')
-    const activeYear = await ctx.db
-      .query('academicYears')
-      .filter((q) => q.eq(q.field('isActive'), true))
-      .first()
-    if (!activeYear) return []
+    const calendar = await activeYearAndTerm(ctx)
+    if (!calendar) return []
+    const { activeYear, currentTerm } = calendar
 
     const today = new Date().toISOString().slice(0, 10)
     const sections = await ctx.db.query('classSections').collect()
     const sectionIds = new Map(sections.map((section) => [section.sectionName, section._id]))
 
-    const registers = await Promise.all(
-      sections.map(async (section) => {
-        const enrolments = await ctx.db
-          .query('studentEnrollments')
-          .withIndex('by_class_year', (q) =>
-            q.eq('classSectionId', section._id).eq('academicYearId', activeYear._id)
-          )
-          .collect()
+    const registers = (
+      await Promise.all(
+        sections.map(async (section) => {
+          if (currentTerm) {
+            const check = await checkAttendanceDateAllowed(ctx.db, {
+              termId: currentTerm._id,
+              classSectionId: section._id,
+              attendanceDate: today,
+            })
+            if (!check.allowed) return null
+          }
 
-        const records = await ctx.db
-          .query('attendanceRecords')
-          .withIndex('by_class_date', (q) =>
-            q.eq('classSectionId', section._id).eq('attendanceDate', today)
-          )
-          .collect()
+          const enrolments = await ctx.db
+            .query('studentEnrollments')
+            .withIndex('by_class_year', (q) =>
+              q.eq('classSectionId', section._id).eq('academicYearId', activeYear._id)
+            )
+            .collect()
 
-        return {
-          sectionName: section.sectionName,
-          enrolled: enrolments.length,
-          statuses: records.map((record) => record.status),
-        }
-      })
-    )
+          const records = await ctx.db
+            .query('attendanceRecords')
+            .withIndex('by_class_date', (q) =>
+              q.eq('classSectionId', section._id).eq('attendanceDate', today)
+            )
+            .collect()
+
+          return {
+            sectionName: section.sectionName,
+            enrolled: enrolments.length,
+            statuses: records.map((record) => record.status),
+          }
+        })
+      )
+    ).filter((item): item is NonNullable<typeof item> => item !== null)
 
     return attentionItems(registers).map((item, index) => ({
       // Stable within a render, and the list is small and re-sorted every time.
@@ -230,9 +240,11 @@ export const teacherDashboard = query({
           sectionName: string
           studentCount: number
           markedToday: number
+          canTakeAttendanceToday: boolean
         }>,
         todayLessons: [] as Array<{
           id: Id<'timetableSlots'>
+          classSectionId: Id<'classSections'>
           periodName: string
           startTime: string
           endTime: string
@@ -300,11 +312,18 @@ export const teacherDashboard = query({
             })
           )
 
+          const dateCheck = await checkAttendanceDateAllowed(ctx.db, {
+            termId: term._id,
+            classSectionId: sectionId,
+            attendanceDate: todayDate,
+          })
+
           return {
             sectionId: section._id,
             sectionName: section.sectionName,
             studentCount: enrollments.length,
             markedToday,
+            canTakeAttendanceToday: dateCheck.allowed,
           }
         })
       )
@@ -325,6 +344,7 @@ export const teacherDashboard = query({
             ])
             return {
               id: slot._id,
+              classSectionId: slot.classSectionId,
               periodName: period?.name ?? 'Period',
               startTime: period?.startTime ?? '',
               endTime: period?.endTime ?? '',

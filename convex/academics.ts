@@ -34,6 +34,7 @@ import {
   type GeneratedPeriod,
 } from '../domain/academics/schedule'
 import { uncoveredScores } from '../domain/results/gradingScale'
+import { describePromotionProblem, planClassPromotion } from '../domain/academics/promotion'
 
 /** Years with their terms, structure (grades, sections, rooms, periods), subjects and grading bands. */
 export const overview = query({
@@ -169,6 +170,23 @@ export const activateYear = mutation({
     if (!result.ok) {
       throw new ConvexError({ code: result.error.kind, message: describeYearProblem(result.error) })
     }
+
+    // Keep students.currentClassSectionId aligned with the newly activated year's enrollments.
+    const enrollments = await ctx.db
+      .query('studentEnrollments')
+      .withIndex('by_year', (q) => q.eq('academicYearId', yearId))
+      .collect()
+    await Promise.all(
+      enrollments.map(async (enrollment) => {
+        const student = await ctx.db.get(enrollment.studentId)
+        if (student && student.currentClassSectionId !== enrollment.classSectionId) {
+          await ctx.db.patch(student._id, {
+            currentClassSectionId: enrollment.classSectionId,
+          })
+        }
+      })
+    )
+
     return result.value.id
   },
 })
@@ -614,5 +632,122 @@ export const setRegisterDelegates = mutation({
     }
 
     return { updated: true, count: uniqueTeacherIds.length }
+  },
+})
+
+/** Lists students in a source year & class section and flags anyone already enrolled in the target year. */
+export const promotionRoster = query({
+  args: {
+    sourceYearId: v.id('academicYears'),
+    sourceSectionId: v.id('classSections'),
+    targetYearId: v.id('academicYears'),
+  },
+  handler: async (ctx, { sourceYearId, sourceSectionId, targetYearId }) => {
+    await requireCapability(ctx, 'academics.manage')
+    const [sourceEnrollments, targetEnrollments] = await Promise.all([
+      ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_class_year', (q) =>
+          q.eq('classSectionId', sourceSectionId).eq('academicYearId', sourceYearId)
+        )
+        .collect(),
+      ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_year', (q) => q.eq('academicYearId', targetYearId))
+        .collect(),
+    ])
+
+    const alreadyEnrolled = new Set(targetEnrollments.map((row) => row.studentId))
+
+    const rows = await Promise.all(
+      sourceEnrollments.map(async (row) => {
+        const student = await ctx.db.get(row.studentId)
+        const user = student ? await ctx.db.get(student.userId) : null
+        return {
+          studentId: row.studentId,
+          fullName: user?.fullName ?? 'Unknown student',
+          alreadyInTarget: alreadyEnrolled.has(row.studentId),
+        }
+      })
+    )
+
+    return rows.sort((a, b) => a.fullName.localeCompare(b.fullName))
+  },
+})
+
+/** Bulk-promotes or rolls over selected students from one academic year/section into a target year/section. */
+export const promoteStudents = mutation({
+  args: {
+    sourceYearId: v.id('academicYears'),
+    targetYearId: v.id('academicYears'),
+    sourceSectionId: v.id('classSections'),
+    targetSectionId: v.id('classSections'),
+    studentIds: v.array(v.id('students')),
+  },
+  handler: async (ctx, args) => {
+    await requireCapability(ctx, 'academics.manage')
+
+    const [sourceYear, targetYear, sourceSection, targetSection] = await Promise.all([
+      ctx.db.get(args.sourceYearId),
+      ctx.db.get(args.targetYearId),
+      ctx.db.get(args.sourceSectionId),
+      ctx.db.get(args.targetSectionId),
+    ])
+
+    if (!sourceYear || !targetYear) {
+      throw new ConvexError({ code: 'yearNotFound', message: 'Selected academic year was not found.' })
+    }
+    if (!sourceSection || !targetSection) {
+      throw new ConvexError({ code: 'sectionNotFound', message: 'Selected class section was not found.' })
+    }
+
+    const [sourceEnrollments, targetEnrollments] = await Promise.all([
+      ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_class_year', (q) =>
+          q.eq('classSectionId', args.sourceSectionId).eq('academicYearId', args.sourceYearId)
+        )
+        .collect(),
+      ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_year', (q) => q.eq('academicYearId', args.targetYearId))
+        .collect(),
+    ])
+
+    const plan = planClassPromotion({
+      sourceYearId: asId(args.sourceYearId),
+      targetYearId: asId(args.targetYearId),
+      sourceSectionId: asId(args.sourceSectionId),
+      targetSectionId: asId(args.targetSectionId),
+      selectedStudentIds: args.studentIds.map((id) => asId(id)),
+      enrolledInSourceIds: sourceEnrollments.map((row) => asId(row.studentId)),
+      alreadyEnrolledInTargetIds: targetEnrollments.map((row) => asId(row.studentId)),
+    })
+
+    if (!plan.ok) {
+      throw new ConvexError({
+        code: plan.error.kind,
+        message: describePromotionProblem(plan.error),
+      })
+    }
+
+    for (const studentId of plan.value.toEnroll) {
+      const typedStudentId = args.studentIds.find((id) => asId(id) === studentId)!
+      await ctx.db.insert('studentEnrollments', {
+        studentId: typedStudentId,
+        classSectionId: args.targetSectionId,
+        academicYearId: args.targetYearId,
+      })
+      if (targetYear.isActive) {
+        await ctx.db.patch(typedStudentId, {
+          currentClassSectionId: args.targetSectionId,
+        })
+      }
+    }
+
+    return {
+      promoted: plan.value.toEnroll.length,
+      skipped: plan.value.skippedAlreadyEnrolled,
+    }
   },
 })

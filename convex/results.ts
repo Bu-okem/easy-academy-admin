@@ -1,9 +1,10 @@
 import { ConvexError, v } from 'convex/values'
 import { mutation, query } from './_generated/server'
 import { requireCapability } from './lib/access'
-import { activeTerm } from './lib/calendar'
-import type { Doc } from './_generated/dataModel'
-import { canEditRemarks, canViewStudentResults } from '../domain/access/policy'
+import { activeTerm, activeYearAndTerm } from './lib/calendar'
+import { getAllowedStudentIdsForTeacher, getTeacherRecordForUser } from './lib/formTeacher'
+import type { Doc, Id } from './_generated/dataModel'
+import { canEditRemarks, canViewStudentResults, type Viewer } from '../domain/access/policy'
 import {
   attendanceTotals,
   calculateSubjectResult,
@@ -81,12 +82,21 @@ export const forClass = query({
       : [...allSections].sort((a, b) => a.sectionName.localeCompare(b.sectionName))[0]
     if (!section) return null
 
-    const enrolments = await ctx.db
+    const rawEnrolments = await ctx.db
       .query('studentEnrollments')
       .withIndex('by_class_year', (q) =>
         q.eq('classSectionId', section._id).eq('academicYearId', term.academicYearId)
       )
       .collect()
+
+    let enrolments = rawEnrolments
+    if (viewer.role === 'teacher') {
+      const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+      const allowed = teacher
+        ? await getAllowedStudentIdsForTeacher(ctx.db, teacher._id, term.academicYearId, term._id)
+        : new Set<Id<'students'>>()
+      enrolments = rawEnrolments.filter((enrolment) => allowed.has(enrolment.studentId))
+    }
 
     const rows = await Promise.all(
       enrolments.map(async (enrolment) => {
@@ -286,78 +296,148 @@ export const calculate = mutation({
   },
 })
 
+async function hydrateStudentReportCard(
+  ctx: { db: any },
+  viewer: Viewer,
+  term: Doc<'terms'>,
+  academicYearName: string | null,
+  studentId: Id<'students'>
+) {
+  const summary = await ctx.db
+    .query('termSummaries')
+    .withIndex('unique_student_term', (q: any) =>
+      q.eq('studentId', studentId).eq('termId', term._id)
+    )
+    .first()
+
+  if (
+    !canViewStudentResults(viewer, {
+      studentId: asId(studentId),
+      isPublished: summary?.isPublished ?? false,
+    })
+  ) {
+    return null
+  }
+
+  const student = await ctx.db.get(studentId)
+  if (!student) return null
+
+  const sectionId = summary?.classSectionId ?? student.currentClassSectionId
+
+  const [section, studentUser, subjectRows] = await Promise.all([
+    sectionId ? ctx.db.get(sectionId) : null,
+    ctx.db.get(student.userId),
+    ctx.db
+      .query('termSubjectResults')
+      .withIndex('unique_student_term_subject', (q: any) =>
+        q.eq('studentId', studentId).eq('termId', term._id)
+      )
+      .collect(),
+  ])
+
+  const subjects = await Promise.all(
+    subjectRows.map(async (row: Doc<'termSubjectResults'>) => {
+      const [subject, teacher] = await Promise.all([
+        ctx.db.get(row.subjectId),
+        ctx.db.get(row.teacherId),
+      ])
+      const teacherUser = teacher ? await ctx.db.get(teacher.userId) : null
+
+      return {
+        resultId: row._id,
+        subjectName: subject?.name ?? 'Unknown subject',
+        subjectCode: subject?.code ?? '',
+        teacherName: teacherUser?.fullName ?? 'Unknown teacher',
+        cumulativeScore: row.cumulativeScore,
+        letterGrade: row.letterGrade,
+        teacherRemark: row.teacherRemark ?? null,
+      }
+    })
+  )
+
+  return {
+    summaryId: summary?._id ?? null,
+    studentId,
+    studentName: studentUser?.fullName ?? 'Unknown student',
+    sectionName: section?.sectionName ?? 'Unknown class',
+    academicYear: academicYearName,
+    termName: term.name,
+    isPublished: summary?.isPublished ?? false,
+    termGpa: summary?.termGpa ?? null,
+    daysPresent: summary?.totalDaysPresent ?? null,
+    daysAbsent: summary?.totalDaysAbsent ?? null,
+    formTeacherRemark: summary?.formTeacherRemark ?? null,
+    principalRemark: summary?.principalRemark ?? null,
+    permissions: canEditRemarks(viewer.role),
+    subjects: subjects.sort((a, b) => a.subjectName.localeCompare(b.subjectName)),
+  }
+}
+
 /** One student's full report card (header + subject line items) for the active term. */
 export const reportCard = query({
   args: { studentId: v.id('students') },
   handler: async (ctx, { studentId }) => {
     const viewer = await requireCapability(ctx, 'results.view')
-    const term = await activeTerm(ctx)
-    if (!term) return null
+    const calendar = await activeYearAndTerm(ctx)
+    if (!calendar?.currentTerm) return null
+    return await hydrateStudentReportCard(
+      ctx,
+      viewer,
+      calendar.currentTerm,
+      calendar.activeYear.name,
+      studentId
+    )
+  },
+})
 
-    const summary = await ctx.db
-      .query('termSummaries')
-      .withIndex('unique_student_term', (q) => q.eq('studentId', studentId).eq('termId', term._id))
-      .first()
+/** Full report card payloads for every visible student in a class section (batch PDF printing). */
+export const classReportCards = query({
+  args: { classSectionId: v.id('classSections') },
+  handler: async (ctx, { classSectionId }) => {
+    const viewer = await requireCapability(ctx, 'results.view')
+    const calendar = await activeYearAndTerm(ctx)
+    if (!calendar?.currentTerm) return null
 
-    if (
-      !canViewStudentResults(viewer, {
-        studentId: asId(studentId),
-        isPublished: summary?.isPublished ?? false,
-      })
-    ) {
-      return null
+    const term = calendar.currentTerm
+    const section = await ctx.db.get(classSectionId)
+    if (!section) return null
+
+    const rawEnrolments = await ctx.db
+      .query('studentEnrollments')
+      .withIndex('by_class_year', (q) =>
+        q.eq('classSectionId', classSectionId).eq('academicYearId', term.academicYearId)
+      )
+      .collect()
+
+    let enrolments = rawEnrolments
+    if (viewer.role === 'teacher') {
+      const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+      const allowed = teacher
+        ? await getAllowedStudentIdsForTeacher(ctx.db, teacher._id, term.academicYearId, term._id)
+        : new Set<Id<'students'>>()
+      enrolments = rawEnrolments.filter((enrolment) => allowed.has(enrolment.studentId))
     }
 
-    const student = await ctx.db.get(studentId)
-    if (!student) return null
-
-    const sectionId = summary?.classSectionId ?? student.currentClassSectionId
-
-    const [section, studentUser, subjectRows] = await Promise.all([
-      sectionId ? ctx.db.get(sectionId) : null,
-      ctx.db.get(student.userId),
-      ctx.db
-        .query('termSubjectResults')
-        .withIndex('unique_student_term_subject', (q) =>
-          q.eq('studentId', studentId).eq('termId', term._id)
+    const hydrated = (
+      await Promise.all(
+        enrolments.map((enrolment) =>
+          hydrateStudentReportCard(
+            ctx,
+            viewer,
+            term,
+            calendar.activeYear.name,
+            enrolment.studentId
+          )
         )
-        .collect(),
-    ])
-
-    const subjects = await Promise.all(
-      subjectRows.map(async (row) => {
-        const [subject, teacher] = await Promise.all([
-          ctx.db.get(row.subjectId),
-          ctx.db.get(row.teacherId),
-        ])
-        const teacherUser = teacher ? await ctx.db.get(teacher.userId) : null
-
-        return {
-          resultId: row._id,
-          subjectName: subject?.name ?? 'Unknown subject',
-          subjectCode: subject?.code ?? '',
-          teacherName: teacherUser?.fullName ?? 'Unknown teacher',
-          cumulativeScore: row.cumulativeScore,
-          letterGrade: row.letterGrade,
-          teacherRemark: row.teacherRemark ?? null,
-        }
-      })
+      )
     )
+      .filter((card): card is NonNullable<typeof card> => card !== null)
+      .sort((a, b) => a.studentName.localeCompare(b.studentName))
 
     return {
-      summaryId: summary?._id ?? null,
-      studentId,
-      studentName: studentUser?.fullName ?? 'Unknown student',
-      sectionName: section?.sectionName ?? 'Unknown class',
+      sectionName: section.sectionName,
       termName: term.name,
-      isPublished: summary?.isPublished ?? false,
-      termGpa: summary?.termGpa ?? null,
-      daysPresent: summary?.totalDaysPresent ?? null,
-      daysAbsent: summary?.totalDaysAbsent ?? null,
-      formTeacherRemark: summary?.formTeacherRemark ?? null,
-      principalRemark: summary?.principalRemark ?? null,
-      permissions: canEditRemarks(viewer.role),
-      subjects: subjects.sort((a, b) => a.subjectName.localeCompare(b.subjectName)),
+      cards: hydrated,
     }
   },
 })

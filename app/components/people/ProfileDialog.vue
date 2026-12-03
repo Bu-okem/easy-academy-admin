@@ -19,10 +19,7 @@ const { data: profile, isPending } = useConvexQuery(
   computed(() => ({ userId: props.userId }))
 )
 
-const { data: enrollmentOptions } = useConvexQuery(
-  api.people.enrollmentOptions,
-  computed(() => (can('academics.manage') ? {} : 'skip'))
-)
+const { data: enrollmentOptions } = useConvexQuery(api.people.enrollmentOptions)
 
 const { mutate: updateStudentSection } = useConvexMutation(api.people.updateStudentSection)
 const { mutate: updateTeacher } = useConvexMutation(api.people.updateTeacher)

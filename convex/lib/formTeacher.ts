@@ -135,8 +135,11 @@ export async function getAllowedRegisterSectionIdsForTeacher(
 }
 
 /**
- * Students a teacher may view: students in their form class, students in classes
- * they teach, and students enrolled in specialist subjects they teach.
+ * Students a teacher is responsible for:
+ * 1. All students in their Form Class(es) or classes where they hold substitute register permission.
+ * 2. Students enrolled in the specific subject(s) the teacher teaches (scoped to the assigned class
+ *    section when the teachingAssignment specifies one; falls back to the full section only if no
+ *    per-subject enrollments exist for that subject in the term).
  */
 export async function getAllowedStudentIdsForTeacher(
   db: DatabaseReader,
@@ -144,26 +147,40 @@ export async function getAllowedStudentIdsForTeacher(
   academicYearId: Id<'academicYears'>,
   termId: Id<'terms'>
 ): Promise<Set<Id<'students'>>> {
-  const assignments = await db
-    .query('teachingAssignments')
-    .withIndex('by_teacher_term', (q) => q.eq('teacherId', teacherId).eq('termId', termId))
-    .collect()
+  const [formSubjectId, delegateSubjectId, assignments] = await Promise.all([
+    getSubjectIdByCode(db, FORM_TEACHER_SUBJECT_CODE),
+    getSubjectIdByCode(db, REGISTER_DELEGATE_SUBJECT_CODE),
+    db
+      .query('teachingAssignments')
+      .withIndex('by_teacher_term', (q) => q.eq('teacherId', teacherId).eq('termId', termId))
+      .collect(),
+  ])
 
-  const sectionIds = new Set<Id<'classSections'>>()
-  const specialistSubjectIds = new Set<Id<'subjects'>>()
+  const formSectionIds = new Set<Id<'classSections'>>()
+  const subjectAssignments: Array<{
+    subjectId: Id<'subjects'>
+    classSectionId?: Id<'classSections'>
+  }> = []
 
   for (const row of assignments) {
-    if (row.classSectionId) {
-      sectionIds.add(row.classSectionId)
+    const isFormOrDelegate =
+      (formSubjectId && row.subjectId === formSubjectId) ||
+      (delegateSubjectId && row.subjectId === delegateSubjectId)
+    if (isFormOrDelegate) {
+      if (row.classSectionId) formSectionIds.add(row.classSectionId)
     } else {
-      specialistSubjectIds.add(row.subjectId)
+      subjectAssignments.push({
+        subjectId: row.subjectId,
+        classSectionId: row.classSectionId,
+      })
     }
   }
 
   const allowedStudents = new Set<Id<'students'>>()
 
+  // 1. All students in form / substitute register sections.
   await Promise.all(
-    [...sectionIds].map(async (sectionId) => {
+    [...formSectionIds].map(async (sectionId) => {
       const enrollments = await db
         .query('studentEnrollments')
         .withIndex('by_class_year', (q) =>
@@ -176,11 +193,56 @@ export async function getAllowedStudentIdsForTeacher(
     })
   )
 
-  if (specialistSubjectIds.size > 0) {
-    const subjectEnrollments = await db.query('studentSubjectEnrollments').collect()
-    for (const enrollment of subjectEnrollments) {
-      if (enrollment.termId === termId && specialistSubjectIds.has(enrollment.subjectId)) {
-        allowedStudents.add(enrollment.studentId)
+  if (subjectAssignments.length === 0) return allowedStudents
+
+  // 2. Students enrolled in the teacher's taught subjects (intersected with assigned class sections).
+  const sectionRosterCache = new Map<Id<'classSections'>, Set<Id<'students'>>>()
+  const getSectionRoster = async (sectionId: Id<'classSections'>) => {
+    const cached = sectionRosterCache.get(sectionId)
+    if (cached) return cached
+    const enrollments = await db
+      .query('studentEnrollments')
+      .withIndex('by_class_year', (q) =>
+        q.eq('classSectionId', sectionId).eq('academicYearId', academicYearId)
+      )
+      .collect()
+    const set = new Set(enrollments.map((e) => e.studentId))
+    sectionRosterCache.set(sectionId, set)
+    return set
+  }
+
+  const taughtSubjectIds = new Set(subjectAssignments.map((a) => a.subjectId))
+  const studentsBySubject = new Map<Id<'subjects'>, Set<Id<'students'>>>()
+
+  const allSubjectEnrollments = await db.query('studentSubjectEnrollments').collect()
+  for (const enrollment of allSubjectEnrollments) {
+    if (enrollment.termId === termId && taughtSubjectIds.has(enrollment.subjectId)) {
+      let set = studentsBySubject.get(enrollment.subjectId)
+      if (!set) {
+        set = new Set<Id<'students'>>()
+        studentsBySubject.set(enrollment.subjectId, set)
+      }
+      set.add(enrollment.studentId)
+    }
+  }
+
+  for (const assignment of subjectAssignments) {
+    const subjectStudents = studentsBySubject.get(assignment.subjectId)
+    if (assignment.classSectionId) {
+      const sectionStudents = await getSectionRoster(assignment.classSectionId)
+      if (subjectStudents && subjectStudents.size > 0) {
+        for (const studentId of sectionStudents) {
+          if (subjectStudents.has(studentId)) allowedStudents.add(studentId)
+        }
+      } else {
+        // Fallback when per-subject enrollments are not populated for this subject.
+        for (const studentId of sectionStudents) {
+          allowedStudents.add(studentId)
+        }
+      }
+    } else if (subjectStudents) {
+      for (const studentId of subjectStudents) {
+        allowedStudents.add(studentId)
       }
     }
   }

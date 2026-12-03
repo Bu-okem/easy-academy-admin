@@ -1,6 +1,7 @@
 import { ConvexError, v } from 'convex/values'
 import { mutation } from './_generated/server'
 import { requireCapability } from './lib/access'
+import { checkAttendanceDateAllowed } from './lib/attendanceDay'
 import { getAllowedRegisterSectionIdsForTeacher, getTeacherRecordForUser } from './lib/formTeacher'
 import { convexAttendanceRepository } from './adapters/attendance'
 import { asId } from '../domain/ids'
@@ -42,6 +43,18 @@ export const record = mutation({
         })
       }
     }
+    const dateCheck = await checkAttendanceDateAllowed(ctx.db, {
+      termId: args.termId,
+      classSectionId: args.classSectionId,
+      attendanceDate: args.attendanceDate,
+    })
+    if (!dateCheck.allowed) {
+      throw new ConvexError({
+        code: dateCheck.code,
+        message: dateCheck.reason,
+      })
+    }
+
     const result = await recordAttendance(convexAttendanceRepository(ctx.db), {
       studentId: asId(args.studentId),
       classSectionId: asId(args.classSectionId),

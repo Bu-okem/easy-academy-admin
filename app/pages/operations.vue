@@ -187,13 +187,28 @@ useHead({ title: 'Operations' })
           </div>
 
           <div class="flex items-center gap-2">
-            <AppButton variant="ghost" @click="markAll('present')">Mark all present</AppButton>
-            <AppButton :disabled="saving || markedCount === 0 || teacherId === ''" @click="save">
+            <AppButton
+              variant="ghost"
+              :disabled="Boolean(register.attendanceBlockedReason)"
+              @click="markAll('present')"
+            >
+              Mark all present
+            </AppButton>
+            <AppButton
+              :disabled="Boolean(register.attendanceBlockedReason) || saving || markedCount === 0 || teacherId === ''"
+              @click="save"
+            >
               {{ saving ? 'Saving…' : 'Save register' }}
             </AppButton>
           </div>
         </div>
 
+        <p
+          v-if="register.attendanceBlockedReason"
+          class="border-b border-hairline bg-caution-bg px-6 py-3 text-body text-caution-text"
+        >
+          {{ register.attendanceBlockedReason }}
+        </p>
         <p v-if="problem" class="border-b border-hairline bg-negative-bg px-6 py-3 text-body text-negative-text">
           {{ problem }}
         </p>
@@ -216,7 +231,8 @@ useHead({ title: 'Operations' })
 
             <span class="flex items-center gap-1" role="group" :aria-label="`Attendance for ${student.fullName}`">
               <button v-for="option in statuses" :key="option.value" type="button"
-                class="rounded-full px-3 py-1 text-caption font-medium transition-colors" :class="marks[student.studentId] === option.value
+                :disabled="Boolean(register.attendanceBlockedReason)"
+                class="rounded-full px-3 py-1 text-caption font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50" :class="marks[student.studentId] === option.value
                   ? 'bg-brass text-white'
                   : 'text-ink-secondary hover:bg-page'
                   " :aria-pressed="marks[student.studentId] === option.value"

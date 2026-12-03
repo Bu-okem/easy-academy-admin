@@ -1,8 +1,9 @@
 import { ConvexError, v } from 'convex/values'
+import type { Id } from './_generated/dataModel'
 import { mutation, query } from './_generated/server'
 import { requireCapability } from './lib/access'
 import { activeTerm } from './lib/calendar'
-import { isSystemSubjectCode } from './lib/formTeacher'
+import { getTeacherRecordForUser, isSystemSubjectCode } from './lib/formTeacher'
 import { convexTimetableRepository } from './adapters/timetable'
 import { toConvexId } from './adapters/ids'
 import { asId } from '../domain/ids'
@@ -42,9 +43,14 @@ export const sections = query({
 export const grid = query({
   args: { classSectionId: v.optional(v.id('classSections')) },
   handler: async (ctx, { classSectionId }) => {
-    await requireCapability(ctx, 'timetable.view')
+    const viewer = await requireCapability(ctx, 'timetable.view')
     const term = await activeTerm(ctx)
     if (!term) return null
+
+    const myTeacher =
+      viewer.role === 'teacher'
+        ? await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+        : null
 
     const allSections = await ctx.db.query('classSections').collect()
     const section = classSectionId
@@ -79,6 +85,7 @@ export const grid = query({
           subject: subject?.name ?? 'Unknown subject',
           classroom: classroom?.name ?? 'Unknown room',
           teacher: teacherUser?.fullName ?? 'Unknown teacher',
+          isMine: myTeacher !== null && slot.teacherId === myTeacher._id,
         }
       })
     )
@@ -93,6 +100,64 @@ export const grid = query({
         endTime: period.endTime,
         isBreak: period.isBreak,
       })),
+      slots: placed,
+    }
+  },
+})
+
+/** Personal weekly timetable across all classes for the signed-in teacher. */
+export const myGrid = query({
+  args: {},
+  handler: async (ctx) => {
+    const viewer = await requireCapability(ctx, 'timetable.view')
+    const term = await activeTerm(ctx)
+    if (!term) return null
+
+    const user = await ctx.db.get(viewer.userId as unknown as Id<'users'>)
+    const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+    if (!teacher) return null
+
+    const [periods, slots] = await Promise.all([
+      ctx.db.query('periods').collect(),
+      ctx.db
+        .query('timetableSlots')
+        .withIndex('prevent_teacher_collision', (q) =>
+          q.eq('termId', term._id).eq('teacherId', teacher._id)
+        )
+        .collect(),
+    ])
+
+    const placed = await Promise.all(
+      slots.map(async (slot) => {
+        const [subject, classroom, section] = await Promise.all([
+          ctx.db.get(slot.subjectId),
+          ctx.db.get(slot.classroomId),
+          ctx.db.get(slot.classSectionId),
+        ])
+        return {
+          id: slot._id,
+          dayOfWeek: slot.dayOfWeek,
+          periodId: slot.periodId,
+          classSectionId: slot.classSectionId,
+          subject: subject?.name ?? 'Unknown subject',
+          sectionName: section?.sectionName ?? 'Unknown class',
+          classroom: classroom?.name ?? 'Unknown room',
+        }
+      })
+    )
+
+    return {
+      teacherName: user?.fullName ?? 'My schedule',
+      term: { id: term._id, name: term.name },
+      periods: [...periods]
+        .sort((a, b) => a.startTime.localeCompare(b.startTime))
+        .map((period) => ({
+          id: period._id,
+          name: period.name,
+          startTime: period.startTime,
+          endTime: period.endTime,
+          isBreak: period.isBreak,
+        })),
       slots: placed,
     }
   },

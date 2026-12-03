@@ -156,6 +156,27 @@ async function saveMarks() {
   }
 }
 
+// --- CSV Export / Import ----------------------------------------------------
+const importCsvDialog = ref(false)
+
+function exportMarksCsv() {
+  const assignment = sheet.value?.selectedAssignment
+  const assessment = sheet.value?.selectedAssessment
+  if (!assignment || !assessment || !sheet.value) return
+
+  const headers = ['Student Name', 'Status', 'Score']
+  const rows = sheet.value.students.map((student) => {
+    const local = entries.value[student.studentId]
+    const status = local?.status ?? student.status ?? 'present'
+    const score = local ? local.score : student.score != null ? String(student.score) : ''
+    return [student.fullName, status, score]
+  })
+  const slug = `${assignment.sectionName}-${assignment.subjectName}-${assessment.name}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+  downloadCsv(`marks-${slug}.csv`, toCsv(headers, rows))
+}
+
 // --- Add assessment modal ---------------------------------------------------
 const assessmentDialog = ref(false)
 const assessmentName = ref('')
@@ -270,9 +291,17 @@ async function submitAssessment() {
           </p>
         </div>
 
-        <AppButton :disabled="savingMarks || enteredCount === 0" @click="saveMarks">
-          {{ savingMarks ? 'Saving…' : 'Save marks' }}
-        </AppButton>
+        <div class="flex flex-wrap items-center gap-2">
+          <AppButton variant="secondary" @click="exportMarksCsv">
+            Export CSV
+          </AppButton>
+          <AppButton variant="secondary" @click="importCsvDialog = true">
+            Import CSV
+          </AppButton>
+          <AppButton :disabled="savingMarks || enteredCount === 0" @click="saveMarks">
+            {{ savingMarks ? 'Saving…' : 'Save marks' }}
+          </AppButton>
+        </div>
       </div>
 
       <p v-if="problem" class="border-b border-hairline bg-negative-bg px-6 py-3 text-body text-negative-text">
@@ -375,5 +404,13 @@ async function submitAssessment() {
         </AppButton>
       </template>
     </AppModal>
+    <OperationsImportMarksCsvDialog
+      v-if="sheet?.selectedAssessment && sheet.selectedAssignment"
+      v-model:open="importCsvDialog"
+      :assessment-id="sheet.selectedAssessment.id"
+      :assessment-label="`${sheet.selectedAssignment.sectionName} · ${sheet.selectedAssignment.subjectName} · ${sheet.selectedAssessment.name}`"
+      :max-score="sheet.selectedAssessment.maxScore"
+      :students="sheet.students"
+    />
   </div>
 </template>

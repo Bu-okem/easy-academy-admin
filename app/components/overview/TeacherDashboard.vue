@@ -94,19 +94,24 @@ const kpis = computed(() => {
             <li
               v-for="lesson in data.todayLessons"
               :key="lesson.id"
-              class="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+              class="py-1 first:pt-0 last:pb-0"
             >
-              <div>
-                <p class="text-body font-medium text-ink">
-                  {{ lesson.subjectName }} · {{ lesson.sectionName }}
-                </p>
-                <p class="text-caption text-ink-secondary">
-                  {{ lesson.periodName }} ({{ lesson.startTime }}–{{ lesson.endTime }})
-                </p>
-              </div>
-              <span class="rounded-full bg-page px-3 py-1 text-caption font-medium text-ink">
-                {{ lesson.classroomName }}
-              </span>
+              <NuxtLink
+                :to="`/timetable?section=${lesson.classSectionId}&slot=${lesson.id}`"
+                class="flex flex-wrap items-center justify-between gap-3 rounded-sm px-2 py-2.5 transition hover:bg-page"
+              >
+                <div>
+                  <p class="text-body font-medium text-ink">
+                    {{ lesson.subjectName }} · {{ lesson.sectionName }}
+                  </p>
+                  <p class="text-caption text-ink-secondary">
+                    {{ lesson.periodName }} ({{ lesson.startTime }}–{{ lesson.endTime }})
+                  </p>
+                </div>
+                <span class="rounded-full bg-page px-3 py-1 text-caption font-medium text-ink">
+                  {{ lesson.classroomName }}
+                </span>
+              </NuxtLink>
             </li>
           </ul>
         </section>
@@ -141,15 +146,27 @@ const kpis = computed(() => {
               <div>
                 <p class="text-body font-medium text-ink">{{ item.sectionName }}</p>
                 <p class="text-caption text-ink-secondary">
-                  {{ item.markedToday }} of {{ item.studentCount }} marked today
+                  <template v-if="!item.canTakeAttendanceToday">
+                    No register scheduled for {{ data.todayDay }}
+                  </template>
+                  <template v-else>
+                    {{ item.markedToday }} of {{ item.studentCount }} marked today
+                  </template>
                 </p>
               </div>
               <NuxtLink
+                v-if="item.canTakeAttendanceToday"
                 :to="`/operations?section=${item.sectionId}`"
                 class="rounded-sm bg-brass px-3 py-1.5 text-caption font-medium text-white transition hover:bg-brass-dark"
               >
                 {{ item.markedToday > 0 ? 'Update register' : 'Take register' }}
               </NuxtLink>
+              <span
+                v-else
+                class="rounded-sm bg-page px-3 py-1.5 text-caption font-medium text-ink-secondary"
+              >
+                Closed today
+              </span>
             </li>
           </ul>
         </section>

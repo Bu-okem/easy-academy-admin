@@ -31,14 +31,7 @@ function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;')
 }
 
-/**
- * Opens a clean A4 print window styled for "Save as PDF" / physical printing
- * with Crestview Secondary School branding, subject breakdown, remarks, and signatures.
- */
-export function printReportCard(data: PrintableReportCardData): void {
-  if (typeof window === 'undefined') return
-
-  const schoolName = data.schoolName ?? 'Crestview Secondary School'
+function renderReportCardBody(data: PrintableReportCardData, schoolName: string): string {
   const avgScore =
     data.subjects.length > 0
       ? (
@@ -69,11 +62,81 @@ export function printReportCard(data: PrintableReportCardData): void {
       ? `${data.presentDays ?? 0} present · ${data.absentDays ?? 0} absent`
       : '—'
 
+  return `
+  <section class="report-page">
+    <div class="header">
+      <div>
+        <h1 class="school">${escapeHtml(schoolName)}</h1>
+        <p class="subtitle">Student Terminal Report Card</p>
+      </div>
+      <div class="doc-title">
+        <h2>${escapeHtml(data.termName)}</h2>
+        <div class="badge">${escapeHtml(data.academicYear ?? 'Current Session')} · ${data.isPublished === false ? 'Draft' : 'Official'}</div>
+      </div>
+    </div>
+
+    <div class="meta">
+      <div>
+        <div class="meta-label">Student</div>
+        <div class="meta-value">${escapeHtml(data.studentName)}</div>
+      </div>
+      <div>
+        <div class="meta-label">Class</div>
+        <div class="meta-value">${escapeHtml(data.classSection ?? '—')}</div>
+      </div>
+      <div>
+        <div class="meta-label">Average / GPA</div>
+        <div class="meta-value">${avgScore}% · ${data.termGpa != null ? data.termGpa.toFixed(2) : '—'}</div>
+      </div>
+      <div>
+        <div class="meta-label">Attendance</div>
+        <div class="meta-value">${escapeHtml(attendanceSummary)}</div>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 34%;">Subject</th>
+          <th class="num" style="width: 14%;">Score</th>
+          <th class="center" style="width: 12%;">Grade</th>
+          <th>Teacher Remark</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+      </tbody>
+    </table>
+
+    <div class="remarks">
+      <div class="remark-box">
+        <h3>Form Teacher's Remark</h3>
+        <p>${escapeHtml(data.formTeacherRemark?.trim() || '—')}</p>
+      </div>
+      <div class="remark-box">
+        <h3>Principal's Remark</h3>
+        <p>${escapeHtml(data.principalRemark?.trim() || '—')}</p>
+      </div>
+    </div>
+
+    <div class="signatures">
+      <div class="sig-line">Form Teacher Signature &amp; Date</div>
+      <div class="sig-line">Principal Signature &amp; Stamp</div>
+      <div class="sig-line">Parent / Guardian Signature</div>
+    </div>
+
+    <div class="footer">
+      Generated on ${escapeHtml(new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }))}
+    </div>
+  </section>`
+}
+
+function openPrintDocument(title: string, bodyHtml: string): void {
   const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Report Card — ${escapeHtml(data.studentName)}</title>
+  <title>${escapeHtml(title)}</title>
   <style>
     @page { size: A4; margin: 14mm; }
     * { box-sizing: border-box; }
@@ -84,6 +147,15 @@ export function printReportCard(data: PrintableReportCardData): void {
       padding: 0;
       font-size: 12px;
       line-height: 1.45;
+    }
+    .report-page { page-break-after: always; break-after: page; }
+    .report-page:last-child { page-break-after: auto; break-after: auto; }
+    @media screen {
+      .report-page + .report-page {
+        margin-top: 28px;
+        padding-top: 28px;
+        border-top: 2px dashed #d6d3d1;
+      }
     }
     .header {
       border-bottom: 2px solid #1c1917;
@@ -144,70 +216,7 @@ export function printReportCard(data: PrintableReportCardData): void {
   </style>
 </head>
 <body>
-  <div class="header">
-    <div>
-      <h1 class="school">${escapeHtml(schoolName)}</h1>
-      <p class="subtitle">Student Terminal Report Card</p>
-    </div>
-    <div class="doc-title">
-      <h2>${escapeHtml(data.termName)}</h2>
-      <div class="badge">${escapeHtml(data.academicYear ?? 'Current Session')} · ${data.isPublished === false ? 'Draft' : 'Official'}</div>
-    </div>
-  </div>
-
-  <div class="meta">
-    <div>
-      <div class="meta-label">Student</div>
-      <div class="meta-value">${escapeHtml(data.studentName)}</div>
-    </div>
-    <div>
-      <div class="meta-label">Class</div>
-      <div class="meta-value">${escapeHtml(data.classSection ?? '—')}</div>
-    </div>
-    <div>
-      <div class="meta-label">Average / GPA</div>
-      <div class="meta-value">${avgScore}% · ${data.termGpa != null ? data.termGpa.toFixed(2) : '—'}</div>
-    </div>
-    <div>
-      <div class="meta-label">Attendance</div>
-      <div class="meta-value">${escapeHtml(attendanceSummary)}</div>
-    </div>
-  </div>
-
-  <table>
-    <thead>
-      <tr>
-        <th style="width: 34%;">Subject</th>
-        <th class="num" style="width: 14%;">Score</th>
-        <th class="center" style="width: 12%;">Grade</th>
-        <th>Teacher Remark</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${rowsHtml}
-    </tbody>
-  </table>
-
-  <div class="remarks">
-    <div class="remark-box">
-      <h3>Form Teacher's Remark</h3>
-      <p>${escapeHtml(data.formTeacherRemark?.trim() || '—')}</p>
-    </div>
-    <div class="remark-box">
-      <h3>Principal's Remark</h3>
-      <p>${escapeHtml(data.principalRemark?.trim() || '—')}</p>
-    </div>
-  </div>
-
-  <div class="signatures">
-    <div class="sig-line">Form Teacher Signature &amp; Date</div>
-    <div class="sig-line">Principal Signature &amp; Stamp</div>
-    <div class="sig-line">Parent / Guardian Signature</div>
-  </div>
-
-  <div class="footer">
-    Generated on ${escapeHtml(new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }))}
-  </div>
+  ${bodyHtml}
 </body>
 </html>`
 
@@ -220,4 +229,29 @@ export function printReportCard(data: PrintableReportCardData): void {
   setTimeout(() => {
     printWindow.print()
   }, 150)
+}
+
+/**
+ * Opens a clean A4 print window styled for "Save as PDF" / physical printing
+ * with Crestview Secondary School branding, subject breakdown, remarks, and signatures.
+ */
+export function printReportCard(data: PrintableReportCardData): void {
+  if (typeof window === 'undefined') return
+  const schoolName = data.schoolName ?? 'Crestview Secondary School'
+  openPrintDocument(`Report Card — ${data.studentName}`, renderReportCardBody(data, schoolName))
+}
+
+/**
+ * Opens one multi-page A4 print window containing every student's report card in a class,
+ * formatted with one card per page for batch PDF saving or printing.
+ */
+export function printReportCards(
+  cards: readonly PrintableReportCardData[],
+  packTitle = 'Class Report Cards'
+): void {
+  if (typeof window === 'undefined' || cards.length === 0) return
+  const bodyHtml = cards
+    .map((card) => renderReportCardBody(card, card.schoolName ?? 'Crestview Secondary School'))
+    .join('\n')
+  openPrintDocument(packTitle, bodyHtml)
 }

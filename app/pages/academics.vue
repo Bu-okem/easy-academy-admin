@@ -354,6 +354,14 @@ function formatUncoveredRanges(scores: readonly number[]): string {
   return ranges.join(', ')
 }
 
+// --- Class promotion / rollover ---------------------------------------------
+const promoteDialog = ref(false)
+const flatSections = computed(() =>
+  (data.value?.gradeLevels ?? [])
+    .flatMap((grade) => grade.sections.map((section) => ({ id: section.id, name: section.name })))
+    .sort((a, b) => a.name.localeCompare(b.name))
+)
+
 const anyModalOpen = computed(
   () =>
     yearDialog.value ||
@@ -363,7 +371,8 @@ const anyModalOpen = computed(
     sectionDialog.value ||
     roomDialog.value ||
     periodDialog.value ||
-    bandDialog.value
+    bandDialog.value ||
+    promoteDialog.value
 )
 
 useHead({ title: 'Academics' })
@@ -393,7 +402,14 @@ useHead({ title: 'Academics' })
 
     <!-- Years & terms -->
     <div v-else-if="activeTab === 'calendar'" role="tabpanel" aria-labelledby="academics-tab-calendar">
-      <div class="mb-4 flex justify-end">
+      <div class="mb-4 flex flex-wrap justify-end gap-2">
+        <AppButton
+          variant="secondary"
+          :disabled="!data || data.years.length < 2 || flatSections.length === 0"
+          @click="promoteDialog = true"
+        >
+          Promote / roll over class
+        </AppButton>
         <AppButton @click="yearDialog = true">Add academic year</AppButton>
       </div>
 
@@ -859,5 +875,11 @@ useHead({ title: 'Academics' })
         >Add band</AppButton>
       </template>
     </AppModal>
+
+    <AcademicsPromoteClassDialog
+      v-model:open="promoteDialog"
+      :years="data?.years ?? []"
+      :sections="flatSections"
+    />
   </div>
 </template>
