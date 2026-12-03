@@ -171,17 +171,24 @@ export const activateYear = mutation({
       throw new ConvexError({ code: result.error.kind, message: describeYearProblem(result.error) })
     }
 
-    // Keep students.currentClassSectionId aligned with the newly activated year's enrollments.
-    const enrollments = await ctx.db
-      .query('studentEnrollments')
-      .withIndex('by_year', (q) => q.eq('academicYearId', yearId))
-      .collect()
+    // Keep students.currentClassSectionId aligned with the newly activated year's enrollments,
+    // clearing stale sections on students not enrolled in this academic year.
+    const [enrollments, allStudents] = await Promise.all([
+      ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_year', (q) => q.eq('academicYearId', yearId))
+        .collect(),
+      ctx.db.query('students').collect(),
+    ])
+    const enrolledSectionByStudent = new Map(
+      enrollments.map((enrollment) => [enrollment.studentId, enrollment.classSectionId])
+    )
     await Promise.all(
-      enrollments.map(async (enrollment) => {
-        const student = await ctx.db.get(enrollment.studentId)
-        if (student && student.currentClassSectionId !== enrollment.classSectionId) {
+      allStudents.map(async (student) => {
+        const nextSectionId = enrolledSectionByStudent.get(student._id)
+        if (student.currentClassSectionId !== nextSectionId) {
           await ctx.db.patch(student._id, {
-            currentClassSectionId: enrollment.classSectionId,
+            currentClassSectionId: nextSectionId,
           })
         }
       })
@@ -359,6 +366,17 @@ export const updatePeriod = mutation({
         code: result.error.kind,
         message: describeScheduleProblem(result.error),
       })
+    }
+
+    if (!target.isBreak && result.value.isBreak) {
+      const allSlots = await ctx.db.query('timetableSlots').collect()
+      const referencingCount = allSlots.filter((slot) => slot.periodId === args.periodId).length
+      if (referencingCount > 0) {
+        throw new ConvexError({
+          code: 'periodInUse',
+          message: `Cannot mark "${target.name}" as a break while ${referencingCount} placed lesson(s) use it.`,
+        })
+      }
     }
 
     await ctx.db.patch(args.periodId, result.value)

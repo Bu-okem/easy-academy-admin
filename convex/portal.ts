@@ -3,6 +3,7 @@ import { query } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
 import { requireCapability } from './lib/access'
 import { activeYearAndTerm } from './lib/calendar'
+import { getAllowedStudentIdsForTeacher, getTeacherRecordForUser } from './lib/formTeacher'
 import { toConvexId } from './adapters/ids'
 import { canViewStudentResults } from '../domain/access/policy'
 import { attendanceRate } from '../domain/overview/stats'
@@ -35,11 +36,26 @@ export const overview = query({
       allowedIds = viewer.studentId ? [toConvexId<'students'>(viewer.studentId)] : []
     } else if (viewer.role === 'parent') {
       allowedIds = (viewer.children ?? []).map((id) => toConvexId<'students'>(id))
-    } else if (args.studentId) {
-      allowedIds = [args.studentId]
-    } else {
-      const first = await ctx.db.query('students').first()
-      allowedIds = first ? [first._id] : []
+    } else if (viewer.role === 'teacher') {
+      if (calendar && currentTerm) {
+        const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+        if (teacher) {
+          const allowedSet = await getAllowedStudentIdsForTeacher(
+            ctx.db,
+            teacher._id,
+            calendar.activeYear._id,
+            currentTerm._id
+          )
+          allowedIds = [...allowedSet]
+        }
+      }
+    } else if (viewer.role === 'admin') {
+      if (args.studentId) {
+        allowedIds = [args.studentId]
+      } else {
+        const first = await ctx.db.query('students').first()
+        allowedIds = first ? [first._id] : []
+      }
     }
 
     const hydratedList = (

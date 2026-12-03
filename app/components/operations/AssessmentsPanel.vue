@@ -167,7 +167,7 @@ function exportMarksCsv() {
   const headers = ['Student Name', 'Status', 'Score']
   const rows = sheet.value.students.map((student) => {
     const local = entries.value[student.studentId]
-    const status = local?.status ?? student.status ?? 'present'
+    const status = local?.status ?? student.status ?? ''
     const score = local ? local.score : student.score != null ? String(student.score) : ''
     return [student.fullName, status, score]
   })

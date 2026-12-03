@@ -129,11 +129,17 @@ export const register = query({
       }),
     ])
 
+    const viewerTeacher =
+      viewer.role === 'teacher'
+        ? await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+        : null
+
     return {
       section: { id: section._id, name: section.sectionName },
       term: { id: term._id, name: term.name, startDate: term.startDate, endDate: term.endDate },
       attendanceDate,
       formTeacher,
+      viewerTeacherId: viewerTeacher?._id ?? null,
       attendanceBlockedReason: dateCheck.allowed ? null : dateCheck.reason,
       alreadyTaken: students.some((student) => student.status !== null),
       students: students.sort((a, b) => a.fullName.localeCompare(b.fullName)),
@@ -166,17 +172,48 @@ export const takeRegister = mutation({
     const term = await activeTerm(ctx)
     if (!term) throw new ConvexError({ code: 'noActiveTerm', message: 'No term is active.' })
 
+    const [section, teacherRecord] = await Promise.all([
+      ctx.db.get(args.classSectionId),
+      ctx.db.get(args.teacherId),
+    ])
+    if (!section) {
+      throw new ConvexError({ code: 'sectionNotFound', message: 'Class section not found.' })
+    }
+    if (!teacherRecord) {
+      throw new ConvexError({ code: 'teacherNotFound', message: 'Teacher record not found.' })
+    }
+
     if (viewer.role === 'teacher') {
       const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
       const allowed = teacher
         ? await getAllowedRegisterSectionIdsForTeacher(ctx.db, teacher._id, term._id)
         : new Set()
-      if (!allowed.has(args.classSectionId)) {
+      if (!teacher || !allowed.has(args.classSectionId)) {
         throw new ConvexError({
           code: 'forbidden',
           message: 'Only the form teacher or an authorized substitute can mark attendance for this class.',
         })
       }
+      if (args.teacherId !== teacher._id) {
+        throw new ConvexError({
+          code: 'forbidden',
+          message: 'Teachers must submit the register under their own teacher profile.',
+        })
+      }
+    }
+
+    const sectionEnrollments = await ctx.db
+      .query('studentEnrollments')
+      .withIndex('by_class_year', (q) =>
+        q.eq('classSectionId', args.classSectionId).eq('academicYearId', term.academicYearId)
+      )
+      .collect()
+    const enrolledIds = new Set(sectionEnrollments.map((row) => row.studentId))
+    if (args.entries.some((entry) => !enrolledIds.has(entry.studentId))) {
+      throw new ConvexError({
+        code: 'notEnrolledInClass',
+        message: 'Every student on the register must be enrolled in this class.',
+      })
     }
 
     const dateCheck = await checkAttendanceDateAllowed(ctx.db, {
@@ -330,9 +367,39 @@ export const logBehavior = mutation({
     actionTaken: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    await requireCapability(ctx, 'register.take')
+    const viewer = await requireCapability(ctx, 'register.take')
     const term = await activeTerm(ctx)
     if (!term) throw new ConvexError({ code: 'noActiveTerm', message: 'No term is active.' })
+
+    const [student, teacherRecord] = await Promise.all([
+      ctx.db.get(args.studentId),
+      ctx.db.get(args.teacherId),
+    ])
+    if (!student) {
+      throw new ConvexError({ code: 'studentNotFound', message: 'Student record not found.' })
+    }
+    if (!teacherRecord) {
+      throw new ConvexError({ code: 'teacherNotFound', message: 'Teacher record not found.' })
+    }
+
+    if (viewer.role === 'teacher') {
+      const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+      const allowedStudents = teacher
+        ? await getAllowedStudentIdsForTeacher(ctx.db, teacher._id, term.academicYearId, term._id)
+        : new Set<Id<'students'>>()
+      if (!teacher || !allowedStudents.has(args.studentId)) {
+        throw new ConvexError({
+          code: 'forbidden',
+          message: 'You can only record behaviour for students you are responsible for.',
+        })
+      }
+      if (args.teacherId !== teacher._id) {
+        throw new ConvexError({
+          code: 'forbidden',
+          message: 'Teachers must record behaviour under their own teacher profile.',
+        })
+      }
+    }
 
     const result = await recordBehavior(convexBehaviorRepository(ctx.db), {
       studentId: asId(args.studentId),

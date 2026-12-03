@@ -1,6 +1,6 @@
 import type { GenericDatabaseReader } from 'convex/server'
 import type { DataModel, Id } from '../_generated/dataModel'
-import { isIsoDate } from '../../domain/dates'
+import { isIsoDate, isWithin } from '../../domain/dates'
 
 export const DAY_NAMES = [
   'Sunday',
@@ -57,7 +57,16 @@ export async function checkAttendanceDateAllowed(
   const day = dayOfWeekFromIsoDate(params.attendanceDate)
   if (!day) {
     // Let the domain validator report invalidDate with its standard message.
-    return { allowed: true }
+    const term = await db.get(params.termId)
+  if (term && !isWithin(params.attendanceDate, term.startDate, term.endDate)) {
+    return {
+      allowed: false,
+      code: 'nonSchoolDay',
+      reason: `${params.attendanceDate} falls outside the active term (${term.startDate} to ${term.endDate}).`,
+    }
+  }
+
+  return { allowed: true }
   }
 
   if (day === 'Sunday') {
@@ -77,6 +86,15 @@ export async function checkAttendanceDateAllowed(
         reason:
           'Attendance cannot be taken on Saturdays unless Saturday lessons are included in the timetable for this class.',
       }
+    }
+  }
+
+  const term = await db.get(params.termId)
+  if (term && !isWithin(params.attendanceDate, term.startDate, term.endDate)) {
+    return {
+      allowed: false,
+      code: 'nonSchoolDay',
+      reason: `${params.attendanceDate} falls outside the active term (${term.startDate} to ${term.endDate}).`,
     }
   }
 

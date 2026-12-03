@@ -179,16 +179,18 @@ export const placementOptions = query({
     const described = (
       await Promise.all(
         assignments.map(async (assignment) => {
-          const [subject, teacher] = await Promise.all([
+          const [subject, teacher, section] = await Promise.all([
             ctx.db.get(assignment.subjectId),
             ctx.db.get(assignment.teacherId),
+            assignment.classSectionId ? ctx.db.get(assignment.classSectionId) : null,
           ])
           if (isSystemSubjectCode(subject?.code)) return null
           const user = teacher ? await ctx.db.get(teacher.userId) : null
 
           return {
             id: assignment._id,
-            label: `${subject?.name ?? 'Unknown subject'} — ${user?.fullName ?? 'Unknown teacher'}`,
+            classSectionId: assignment.classSectionId ?? null,
+            label: `${subject?.name ?? 'Unknown subject'} — ${user?.fullName ?? 'Unknown teacher'} (${section?.sectionName ?? 'Specialist'})`,
           }
         })
       )
@@ -223,14 +225,40 @@ export const place = mutation({
   },
   handler: async (ctx, args) => {
     await requireCapability(ctx, 'timetable.manage')
-    const assignment = await ctx.db.get(args.assignmentId)
+    const [assignment, period, classSection, classroom] = await Promise.all([
+      ctx.db.get(args.assignmentId),
+      ctx.db.get(args.periodId),
+      ctx.db.get(args.classSectionId),
+      ctx.db.get(args.classroomId),
+    ])
     if (!assignment) {
       throw new ConvexError({ code: 'assignmentNotFound', message: 'That teaching assignment no longer exists.' })
     }
-
-    const period = await ctx.db.get(args.periodId)
-    if (period?.isBreak) {
+    if (!period) {
+      throw new ConvexError({ code: 'periodNotFound', message: 'That period no longer exists.' })
+    }
+    if (period.isBreak) {
       throw new ConvexError({ code: 'periodIsBreak', message: `${period.name} is a break, not a teaching period.` })
+    }
+    if (!classSection) {
+      throw new ConvexError({ code: 'sectionNotFound', message: 'That class section no longer exists.' })
+    }
+    if (!classroom) {
+      throw new ConvexError({ code: 'classroomNotFound', message: 'That classroom no longer exists.' })
+    }
+
+    const subject = await ctx.db.get(assignment.subjectId)
+    if (!subject || isSystemSubjectCode(subject.code)) {
+      throw new ConvexError({
+        code: 'invalidAssignment',
+        message: 'Only subject teaching assignments can be placed on the timetable.',
+      })
+    }
+    if (assignment.classSectionId && assignment.classSectionId !== args.classSectionId) {
+      throw new ConvexError({
+        code: 'sectionMismatch',
+        message: 'That teaching assignment belongs to a different class section.',
+      })
     }
 
     const result = await placeSlot(convexTimetableRepository(ctx.db), {
@@ -261,6 +289,8 @@ export const remove = mutation({
   args: { slotId: v.id('timetableSlots') },
   handler: async (ctx, { slotId }) => {
     await requireCapability(ctx, 'timetable.manage')
-    await ctx.db.delete(toConvexId<'timetableSlots'>(slotId))
+    const convexId = toConvexId<'timetableSlots'>(slotId)
+    const existing = await ctx.db.get(convexId)
+    if (existing) await ctx.db.delete(convexId)
   },
 })

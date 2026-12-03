@@ -2,6 +2,7 @@ import { paginationOptsValidator } from 'convex/server'
 import { ConvexError, v } from 'convex/values'
 import { mutation, query } from './_generated/server'
 import { requireCapability } from './lib/access'
+import { can } from '../domain/access/policy'
 import { activeTerm, activeYearAndTerm } from './lib/calendar'
 import {
   getAllowedRegisterSectionIdsForTeacher,
@@ -195,19 +196,23 @@ export const listTeachers = query({
                 .collect()
             : []
 
-        const subjects = await Promise.all(
-          assignments.map(async (a) => (await ctx.db.get(a.subjectId))?.name ?? null)
-        )
+        const subjects = (
+          await Promise.all(
+            assignments.map(async (a) => {
+              const subject = await ctx.db.get(a.subjectId)
+              if (!subject || isSystemSubjectCode(subject.code)) return null
+              return { name: subject.name, sectionId: a.classSectionId ?? null }
+            })
+          )
+        ).filter((item): item is NonNullable<typeof item> => item !== null)
 
         return {
           id: user._id,
           fullName: user.fullName,
           specialization: teacher?.specialization ?? null,
           // Distinct: a teacher taking one subject with three classes lists it once.
-          subjects: [...new Set(subjects.filter((name): name is string => name !== null))].join(', '),
-          classCount: new Set(
-            assignments.map((a) => a.classSectionId).filter(Boolean)
-          ).size,
+          subjects: [...new Set(subjects.map((item) => item.name))].join(', '),
+          classCount: new Set(subjects.map((item) => item.sectionId).filter(Boolean)).size,
         }
       })
     )
@@ -733,6 +738,7 @@ export const profile = query({
               ctx.db.get(assignment.subjectId),
               assignment.classSectionId ? ctx.db.get(assignment.classSectionId) : null,
             ])
+            if (isSystemSubjectCode(subject?.code)) return null
             return {
               id: assignment._id,
               subjectName: subject?.name ?? 'Unknown subject',
@@ -741,11 +747,13 @@ export const profile = query({
             }
           })
         )
-      ).sort(
-        (a, b) =>
-          a.subjectName.localeCompare(b.subjectName) ||
-          (a.sectionName ?? '').localeCompare(b.sectionName ?? '')
       )
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .sort(
+          (a, b) =>
+            a.subjectName.localeCompare(b.subjectName) ||
+            (a.sectionName ?? '').localeCompare(b.sectionName ?? '')
+        )
 
       const schedule = (
         await Promise.all(
@@ -799,10 +807,14 @@ export const profile = query({
       }
     }
 
-    const links = await ctx.db
+    const rawLinks = await ctx.db
       .query('parentStudentRelations')
       .withIndex('by_parent', (q) => q.eq('parentId', user._id))
       .collect()
+
+    const links = scope
+      ? rawLinks.filter((link) => scope.allowedStudentIds.has(link.studentId))
+      : rawLinks
 
     const children = (
       await Promise.all(
@@ -840,7 +852,10 @@ export const profile = query({
 export const enrollmentOptions = query({
   args: {},
   handler: async (ctx) => {
-    await requireCapability(ctx, 'people.view')
+    const viewer = await requireCapability(ctx, 'people.view')
+    if (!can(viewer.role, 'academics.manage')) {
+      return { sections: [], subjects: [], students: [] }
+    }
     const [sections, subjects, students] = await Promise.all([
       ctx.db.query('classSections').collect(),
       ctx.db.query('subjects').collect(),
@@ -1138,6 +1153,29 @@ export const updateStudentSection = mutation({
     await ctx.db.patch(args.studentId, {
       currentClassSectionId: args.classSectionId ?? undefined,
     })
+
+    const calendar = await activeYearAndTerm(ctx)
+    if (calendar) {
+      const existingEnrollment = await ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_student_year', (q) =>
+          q.eq('studentId', args.studentId).eq('academicYearId', calendar.activeYear._id)
+        )
+        .first()
+
+      if (args.classSectionId === null) {
+        if (existingEnrollment) await ctx.db.delete(existingEnrollment._id)
+      } else if (existingEnrollment) {
+        await ctx.db.patch(existingEnrollment._id, { classSectionId: args.classSectionId })
+      } else {
+        await ctx.db.insert('studentEnrollments', {
+          studentId: args.studentId,
+          classSectionId: args.classSectionId,
+          academicYearId: calendar.activeYear._id,
+        })
+      }
+    }
+
     return { updated: true }
   },
 })
@@ -1275,6 +1313,12 @@ export const importStudentsCsv = mutation({
       let classSectionId: Id<'classSections'> | undefined
       const rawSection = row.classSection?.trim()
       if (rawSection) {
+        if (!calendar?.activeYear) {
+          errors.push(
+            `${rowLabel} (${fullName}): set an active academic year before enrolling into "${rawSection}".`
+          )
+          continue
+        }
         classSectionId = sectionByLower.get(rawSection.toLowerCase())
         if (!classSectionId) {
           errors.push(`${rowLabel} (${fullName}): unknown class section "${rawSection}".`)

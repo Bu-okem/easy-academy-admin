@@ -19,7 +19,9 @@ const classroomId = ref('')
 const problem = ref<string | null>(null)
 
 const assignmentOptions = computed(() =>
-  (options.value?.assignments ?? []).map((a) => ({ value: a.id, label: a.label }))
+  (options.value?.assignments ?? [])
+    .filter((a) => !props.classSectionId || a.classSectionId === null || a.classSectionId === props.classSectionId)
+    .map((a) => ({ value: a.id, label: a.label }))
 )
 const classroomOptions = computed(() =>
   (options.value?.classrooms ?? []).map((room) => ({ value: room.id, label: room.label }))

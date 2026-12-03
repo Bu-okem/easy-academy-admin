@@ -230,12 +230,15 @@ export async function getAllowedStudentIdsForTeacher(
     const subjectStudents = studentsBySubject.get(assignment.subjectId)
     if (assignment.classSectionId) {
       const sectionStudents = await getSectionRoster(assignment.classSectionId)
-      if (subjectStudents && subjectStudents.size > 0) {
-        for (const studentId of sectionStudents) {
-          if (subjectStudents.has(studentId)) allowedStudents.add(studentId)
+      const enrolledInSectionSubject = subjectStudents
+        ? [...sectionStudents].filter((id) => subjectStudents.has(id))
+        : []
+      if (enrolledInSectionSubject.length > 0) {
+        for (const studentId of enrolledInSectionSubject) {
+          allowedStudents.add(studentId)
         }
       } else {
-        // Fallback when per-subject enrollments are not populated for this subject.
+        // Fallback when per-subject enrollments are not populated for this subject in this section.
         for (const studentId of sectionStudents) {
           allowedStudents.add(studentId)
         }

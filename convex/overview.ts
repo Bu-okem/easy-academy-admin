@@ -36,10 +36,12 @@ export const stats = query({
       .filter((year) => year._id !== activeYear._id && year.name < activeYear.name)
       .sort((a, b) => b.name.localeCompare(a.name))[0]
 
-    const terms = await ctx.db
-      .query('terms')
-      .withIndex('by_academic_year', (q) => q.eq('academicYearId', activeYear._id))
-      .collect()
+    const terms = (
+      await ctx.db
+        .query('terms')
+        .withIndex('by_academic_year', (q) => q.eq('academicYearId', activeYear._id))
+        .collect()
+    ).sort((a, b) => a.startDate.localeCompare(b.startDate))
 
     const today = new Date().toISOString().slice(0, 10)
     const currentTerm =
@@ -63,8 +65,15 @@ export const stats = query({
         .query('teachingAssignments')
         .withIndex('by_term', (q) => q.eq('termId', termId))
         .collect()
+      const subjectIds = [...new Set(assignments.map((a) => a.subjectId))]
+      const subjects = await Promise.all(subjectIds.map((id) => ctx.db.get(id)))
+      const teachingSubjectIds = new Set(
+        subjects.filter((s) => s && !isSystemSubjectCode(s.code)).map((s) => s!._id)
+      )
       // Distinct: a teacher with four assignments is still one member of staff.
-      return new Set(assignments.map((a) => a.teacherId)).size
+      return new Set(
+        assignments.filter((a) => teachingSubjectIds.has(a.subjectId)).map((a) => a.teacherId)
+      ).size
     }
 
     const allTerms = await ctx.db.query('terms').collect()
@@ -84,9 +93,16 @@ export const stats = query({
           .collect()
       ).map((record) => record.status)
 
-    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
     const todayRate = attendanceRate(await statusesOn(today))
-    const yesterdayRate = attendanceRate(await statusesOn(yesterday))
+    let previousDayRate: number | null = null
+    for (let back = 1; back <= 14; back++) {
+      const candidate = new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10)
+      const rate = attendanceRate(await statusesOn(candidate))
+      if (rate !== null) {
+        previousDayRate = rate
+        break
+      }
+    }
 
     return {
       academicYear: activeYear.name,
@@ -104,7 +120,7 @@ export const stats = query({
       },
       attendanceToday: {
         value: todayRate,
-        delta: todayRate === null ? null : change(todayRate, yesterdayRate),
+        delta: todayRate === null ? null : change(todayRate, previousDayRate),
       },
     }
   },
@@ -120,13 +136,25 @@ export const stats = query({
 export const attention = query({
   args: {},
   handler: async (ctx) => {
-    await requireCapability(ctx, 'overview.view')
+    const viewer = await requireCapability(ctx, 'overview.view')
     const calendar = await activeYearAndTerm(ctx)
     if (!calendar) return []
     const { activeYear, currentTerm } = calendar
 
+    let allowedRegisterSections: Set<Id<'classSections'>> | null = null
+    if (viewer.role === 'teacher') {
+      const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+      allowedRegisterSections =
+        teacher && currentTerm
+          ? await getAllowedRegisterSectionIdsForTeacher(ctx.db, teacher._id, currentTerm._id)
+          : new Set<Id<'classSections'>>()
+    }
+
     const today = new Date().toISOString().slice(0, 10)
-    const sections = await ctx.db.query('classSections').collect()
+    const allSections = await ctx.db.query('classSections').collect()
+    const sections = allowedRegisterSections
+      ? allSections.filter((section) => allowedRegisterSections.has(section._id))
+      : allSections
     const sectionIds = new Map(sections.map((section) => [section.sectionName, section._id]))
 
     const registers = (
@@ -271,7 +299,7 @@ export const teacherDashboard = query({
     ])
 
     const subjectNames = new Set<string>()
-    const taughtSectionIds = new Set<Id<'classSections'>>()
+    const taughtSectionIds = new Set<Id<'classSections'>>(registerSectionIds)
     await Promise.all(
       assignments.map(async (assignment) => {
         const subject = await ctx.db.get(assignment.subjectId)

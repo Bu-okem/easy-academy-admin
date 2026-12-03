@@ -43,7 +43,7 @@ function downloadTemplate() {
     ['Student Name', 'Status', 'Score'],
     props.students.map((student) => [
       student.fullName,
-      student.status ?? 'present',
+      student.status ?? '',
       student.score ?? '',
     ])
   )

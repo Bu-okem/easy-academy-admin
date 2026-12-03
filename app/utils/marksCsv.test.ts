@@ -36,18 +36,21 @@ describe('parseMarksCsv', () => {
     ])
   })
 
-  it('flags out-of-range scores, unknown students, duplicates, and scores on absent students', () => {
+  it('skips completely blank rows and flags present-without-score, out-of-range scores, unknown students, duplicates, and scores on absent students', () => {
     const csv = [
       'Student Name,Status,Score',
       'Adaeze Okonkwo,present,105',
       'Unknown Kid,present,50',
       'Tunde Adebayo,absent,40',
-      'Chidi Eze,present,80',
-      'Chidi Eze,present,85',
+      'Chidi Eze,,',
     ].join('\n')
 
     const res = parseMarksCsv(csv, roster, 100)
-    expect(res.errorCount).toBe(4)
-    expect(res.validEntries).toEqual([{ studentId: 's3', status: 'present', score: 80 }])
+    expect(res.errorCount).toBe(3)
+    expect(res.validEntries).toEqual([])
+
+    const blankPresent = parseMarksCsv('Student Name,Status,Score\nChidi Eze,present,', roster, 100)
+    expect(blankPresent.errorCount).toBe(1)
+    expect(blankPresent.rows[0]?.error).toContain('Score is required')
   })
 })

@@ -156,6 +156,18 @@ describe('calculateSubjectResult', () => {
       if (result.ok) return
       expect(result.error).toEqual({ kind: 'noGradingBand', score: 68 })
     })
+
+    it('grades fractional scores between integer band bounds by rounding to nearest integer', () => {
+      // Weighted score: 0.5 * 69 + 0.5 * 70 = 69.5 -> falls between B (60-69) and A (70-100)
+      const result = calculateSubjectResult(
+        [mark({ weight: 0.5, score: 69 }), mark({ weight: 0.5, score: 70 })],
+        standard
+      )
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.value.cumulativeScore).toBe(69.5)
+      expect(result.value.letterGrade).toBe('A')
+    })
   })
 })
 

@@ -40,18 +40,16 @@ export const sheet = query({
       .withIndex('by_term', (q) => q.eq('termId', term._id))
       .collect()
 
-    const classAssignments = termAssignments.filter(
-      (a) =>
-        a.classSectionId !== undefined &&
-        (viewer.role !== 'teacher' || (myTeacher !== null && a.teacherId === myTeacher._id))
+    const scopedAssignments = termAssignments.filter(
+      (a) => viewer.role !== 'teacher' || (myTeacher !== null && a.teacherId === myTeacher._id)
     )
 
     const hydratedAssignments = (
       await Promise.all(
-        classAssignments.map(async (assignment) => {
+        scopedAssignments.map(async (assignment) => {
           const [subject, section, teacher] = await Promise.all([
             ctx.db.get(assignment.subjectId),
-            ctx.db.get(assignment.classSectionId!),
+            assignment.classSectionId ? ctx.db.get(assignment.classSectionId) : null,
             ctx.db.get(assignment.teacherId),
           ])
           if (isSystemSubjectCode(subject?.code)) return null
@@ -59,9 +57,10 @@ export const sheet = query({
 
           return {
             id: assignment._id,
-            classSectionId: assignment.classSectionId!,
+            subjectId: assignment.subjectId,
+            classSectionId: assignment.classSectionId ?? null,
             subjectName: subject?.name ?? 'Unknown subject',
-            sectionName: section?.sectionName ?? 'Unknown class',
+            sectionName: section?.sectionName ?? 'Specialist / Elective',
             teacherName: teacherUser?.fullName ?? 'Unknown teacher',
           }
         })
@@ -106,17 +105,45 @@ export const sheet = query({
       assessments[0] ??
       null
 
-    const enrolments = await ctx.db
-      .query('studentEnrollments')
-      .withIndex('by_class_year', (q) =>
-        q
-          .eq('classSectionId', selectedAssignment.classSectionId)
-          .eq('academicYearId', term.academicYearId)
+    const [yearOrSectionEnrolments, subjectEnrolmentsAll] = await Promise.all([
+      selectedAssignment.classSectionId
+        ? ctx.db
+            .query('studentEnrollments')
+            .withIndex('by_class_year', (q) =>
+              q
+                .eq('classSectionId', selectedAssignment.classSectionId!)
+                .eq('academicYearId', term.academicYearId)
+            )
+            .collect()
+        : ctx.db
+            .query('studentEnrollments')
+            .withIndex('by_year', (q) => q.eq('academicYearId', term.academicYearId))
+            .collect(),
+      ctx.db.query('studentSubjectEnrollments').collect(),
+    ])
+
+    const enrolledForSubject = new Set(
+      subjectEnrolmentsAll
+        .filter(
+          (row) => row.termId === term._id && row.subjectId === selectedAssignment.subjectId
+        )
+        .map((row) => row.studentId)
+    )
+
+    let targetEnrolments = yearOrSectionEnrolments
+    if (!selectedAssignment.classSectionId) {
+      targetEnrolments = yearOrSectionEnrolments.filter((e) => enrolledForSubject.has(e.studentId))
+    } else {
+      const sectionMatches = yearOrSectionEnrolments.filter((e) =>
+        enrolledForSubject.has(e.studentId)
       )
-      .collect()
+      if (sectionMatches.length > 0) {
+        targetEnrolments = sectionMatches
+      }
+    }
 
     const students = await Promise.all(
-      enrolments.map(async (enrolment) => {
+      targetEnrolments.map(async (enrolment) => {
         const student = await ctx.db.get(enrolment.studentId)
         const user = student ? await ctx.db.get(student.userId) : null
         const mark = selectedAssessment

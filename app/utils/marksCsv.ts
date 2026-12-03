@@ -136,6 +136,11 @@ export function parseMarksCsv(
       }
     }
 
+    // Blank status and blank score means ungraded/not yet entered -> skip row cleanly.
+    if (!rawStatus && rawScore === '') {
+      continue
+    }
+
     if (!rawStatus) {
       parsedRows.push({
         rowNumber,
@@ -167,10 +172,8 @@ export function parseMarksCsv(
           studentName,
           studentId,
           status: 'present',
-          score: undefined,
-          error: null,
+          error: 'Score is required when status is "present".',
         })
-        validEntries.push({ studentId, status: 'present', score: undefined })
         continue
       }
       const parsedScore = Number(rawScore)

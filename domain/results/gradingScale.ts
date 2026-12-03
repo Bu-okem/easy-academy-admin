@@ -21,12 +21,28 @@ export interface GradingBand {
 export function bandFor(bands: readonly GradingBand[], score: number): GradingBand | null {
   if (!Number.isFinite(score)) return null
 
-  return bands
-    .filter((band) => score >= band.minScore && score <= band.maxScore)
-    .reduce<GradingBand | null>(
-      (best, band) => (best === null || band.minScore > best.minScore ? band : best),
-      null
-    )
+  const pickBest = (target: number) =>
+    bands
+      .filter((band) => target >= band.minScore && target <= band.maxScore)
+      .reduce<GradingBand | null>(
+        (best, band) => (best === null || band.minScore > best.minScore ? band : best),
+        null
+      )
+
+  const exact = pickBest(score)
+  if (exact) return exact
+
+  // Schools typically define integer band boundaries (e.g. 60–69, 70–100) while
+  // weighted averages round to one decimal place (e.g. 69.5). Fall back to the
+  // nearest integer score only when every band boundary is itself an integer.
+  const allIntegerBounds =
+    bands.length > 0 &&
+    bands.every((band) => Number.isInteger(band.minScore) && Number.isInteger(band.maxScore))
+  if (allIntegerBounds && !Number.isInteger(score)) {
+    return pickBest(Math.round(score))
+  }
+
+  return null
 }
 
 /** Gaps in a rulebook, so an admin can be told which scores grade to nothing. */

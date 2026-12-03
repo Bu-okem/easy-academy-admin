@@ -63,7 +63,7 @@ watch(register, (value, previous) => {
   if (!value) return
   if (selectedSection.value === '') selectedSection.value = value.section.id
   if (!previous || previous.section.id !== value.section.id || teacherId.value === '') {
-    teacherId.value = value.formTeacher?.id ?? ''
+    teacherId.value = value.viewerTeacherId ?? value.formTeacher?.id ?? ''
   }
 })
 

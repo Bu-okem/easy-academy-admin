@@ -157,6 +157,16 @@ const preview = computed(() => {
       cursor = lessonEnd
       if (lesson < count) cursor += passing
     }
+    while (breakIdx < parsedBreaks.length) {
+      const remaining = parsedBreaks[breakIdx]!
+      items.push({
+        name: remaining.name,
+        startTime: toClock(remaining.start),
+        endTime: toClock(remaining.end),
+        isBreak: true,
+      })
+      breakIdx++
+    }
     return items
   }
 

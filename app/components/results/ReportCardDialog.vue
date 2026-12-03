@@ -14,6 +14,7 @@ const { data: card, isPending } = useConvexQuery(
 )
 const { mutate: saveRemarks, isPending: saving } = useConvexMutation(api.results.saveRemarks)
 
+const loadedStudentId = ref<string | null>(null)
 const formTeacherRemark = ref('')
 const principalRemark = ref('')
 const subjectRemarks = ref<Record<string, string>>({})
@@ -21,9 +22,22 @@ const problem = ref<string | null>(null)
 const saved = ref(false)
 
 watch(
+  [open, () => props.studentId],
+  ([isOpen]) => {
+    if (!isOpen) return
+    loadedStudentId.value = null
+    problem.value = null
+    saved.value = false
+  },
+  { immediate: true }
+)
+
+watch(
   card,
   (value) => {
     if (!value) return
+    const studentChanged = loadedStudentId.value !== value.studentId
+    loadedStudentId.value = value.studentId
     formTeacherRemark.value = value.formTeacherRemark ?? ''
     principalRemark.value = value.principalRemark ?? ''
     const next: Record<string, string> = {}
@@ -31,8 +45,10 @@ watch(
       next[subject.resultId] = subject.teacherRemark ?? ''
     }
     subjectRemarks.value = next
-    problem.value = null
-    saved.value = false
+    if (studentChanged) {
+      problem.value = null
+      saved.value = false
+    }
   },
   { immediate: true }
 )
@@ -43,29 +59,35 @@ function messageFrom(error: unknown): string {
   return 'The remarks could not be saved. Please try again.'
 }
 
-const canSaveAny = computed(
-  () =>
-    Boolean(card.value) &&
-    !card.value!.isPublished &&
-    (card.value!.permissions.formTeacher || card.value!.permissions.principal)
-)
+const canSaveAny = computed(() => {
+  if (!card.value || card.value.isPublished) return false
+  return (
+    card.value.permissions.formTeacher ||
+    card.value.permissions.principal ||
+    (card.value.permissions.teacher && card.value.subjects.some((subject) => subject.editable))
+  )
+})
 
 async function submit() {
-  if (!card.value || card.value.isPublished) return
+  if (!card.value || card.value.isPublished || !canSaveAny.value) return
   problem.value = null
   saved.value = false
 
   try {
     await saveRemarks({
       studentId: props.studentId,
-      formTeacherRemark: formTeacherRemark.value,
+      ...(card.value.permissions.formTeacher
+        ? { formTeacherRemark: formTeacherRemark.value }
+        : {}),
       ...(card.value.permissions.principal
         ? { principalRemark: principalRemark.value }
         : {}),
-      subjectRemarks: card.value.subjects.map((subject) => ({
-        resultId: subject.resultId,
-        teacherRemark: subjectRemarks.value[subject.resultId] ?? '',
-      })),
+      subjectRemarks: card.value.subjects
+        .filter((subject) => subject.editable)
+        .map((subject) => ({
+          resultId: subject.resultId,
+          teacherRemark: subjectRemarks.value[subject.resultId] ?? '',
+        })),
     })
     saved.value = true
   } catch (error) {
@@ -93,10 +115,16 @@ function handlePrint() {
       subjectCode: subject.subjectCode,
       cumulativeScore: subject.cumulativeScore,
       letterGrade: subject.letterGrade,
-      teacherRemark: subjectRemarks.value[subject.resultId] ?? subject.teacherRemark,
+      teacherRemark: subject.editable
+        ? (subjectRemarks.value[subject.resultId] ?? subject.teacherRemark)
+        : subject.teacherRemark,
     })),
-    formTeacherRemark: formTeacherRemark.value || card.value.formTeacherRemark,
-    principalRemark: principalRemark.value || card.value.principalRemark,
+    formTeacherRemark: card.value.permissions.formTeacher
+      ? formTeacherRemark.value
+      : card.value.formTeacherRemark,
+    principalRemark: card.value.permissions.principal
+      ? principalRemark.value
+      : card.value.principalRemark,
   })
 }
 </script>
@@ -160,7 +188,7 @@ function handlePrint() {
               </div>
             </div>
 
-            <div v-if="!card.isPublished && card.permissions.teacher">
+            <div v-if="!card.isPublished && subject.editable">
               <input
                 v-model="subjectRemarks[subject.resultId]"
                 type="text"
