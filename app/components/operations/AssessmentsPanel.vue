@@ -14,7 +14,7 @@ const markStatuses: { value: MarkStatus; label: string }[] = [
 const selectedAssignmentId = ref('')
 const selectedAssessmentId = ref('')
 
-const { data: sheet, isPending } = useConvexQuery(
+const { data: sheet, isPending, error: sheetError } = useConvexQuery(
   api.marks.sheet,
   computed(() => ({
     assignmentId: selectedAssignmentId.value === ''
@@ -66,14 +66,23 @@ const remainingWeightPercent = computed(() => {
 
 // --- Mark entry state -------------------------------------------------------
 const entries = ref<Record<string, { status: MarkStatus; score: string }>>({})
+const entriesDirty = ref(false)
+const loadedAssessmentId = ref<string | null>(null)
 const problem = ref<string | null>(null)
 const saved = ref<string | null>(null)
 
 watch(
-  () => [sheet.value?.selectedAssessment?.id, sheet.value?.students] as const,
-  ([, students]) => {
-    problem.value = null
-    saved.value = null
+  () => [sheet.value?.selectedAssessment?.id ?? null, sheet.value?.students] as const,
+  ([assessmentId, students]) => {
+    const assessmentChanged = assessmentId !== loadedAssessmentId.value
+    if (assessmentChanged) {
+      loadedAssessmentId.value = assessmentId
+      entriesDirty.value = false
+      problem.value = null
+      saved.value = null
+    } else if (entriesDirty.value) {
+      return
+    }
     if (!students) {
       entries.value = {}
       return
@@ -98,6 +107,7 @@ function setStatus(studentId: string, status: MarkStatus) {
     status,
     score: status === 'present' ? (existing?.score ?? '') : '',
   }
+  entriesDirty.value = true
 }
 
 function setScore(studentId: string, raw: string) {
@@ -105,6 +115,7 @@ function setScore(studentId: string, raw: string) {
     status: 'present',
     score: raw,
   }
+  entriesDirty.value = true
 }
 
 const enteredCount = computed(() => Object.keys(entries.value).length)
@@ -150,6 +161,7 @@ async function saveMarks() {
       assessmentId: assessment.id,
       entries: payload,
     })
+    entriesDirty.value = false
     saved.value = `${result.recorded} recorded, ${result.corrected} corrected.`
   } catch (error) {
     problem.value = messageFrom(error, 'The marks could not be saved. Please try again.')
@@ -194,7 +206,15 @@ watch(assessmentDialog, (open) => {
 
 async function submitAssessment() {
   const assignment = sheet.value?.selectedAssignment
-  if (!assignment) return
+  if (
+    !assignment ||
+    creatingAssessment.value ||
+    assessmentName.value.trim() === '' ||
+    assessmentWeight.value.trim() === '' ||
+    assessmentMaxScore.value.trim() === ''
+  ) {
+    return
+  }
   assessmentProblem.value = null
 
   const weightPercent = Number(assessmentWeight.value)
@@ -253,6 +273,13 @@ async function submitAssessment() {
     </div>
 
     <div v-if="isPending" class="h-64 animate-pulse rounded-lg bg-surface shadow-card" aria-busy="true" />
+
+    <p
+      v-else-if="sheetError"
+      class="rounded-lg bg-negative-bg px-6 py-4 text-body text-negative-text shadow-card"
+    >
+      {{ convexErrorMessage(sheetError, 'The marks sheet could not be loaded.') }}
+    </p>
 
     <EmptyState
       v-else-if="!sheet"

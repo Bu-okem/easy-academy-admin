@@ -14,7 +14,7 @@ defineEmits<{
 
 const { can } = useViewer()
 
-const { data: profile, isPending } = useConvexQuery(
+const { data: profile, isPending, error: profileError } = useConvexQuery(
   api.people.profile,
   computed(() => ({ userId: props.userId }))
 )
@@ -103,6 +103,10 @@ const title = computed(() => (profile.value ? `${profile.value.roleLabel} profil
 <template>
   <AppModal v-model:open="open" :title="title" wide>
     <div v-if="isPending" class="h-56 animate-pulse rounded-sm bg-page" aria-busy="true" />
+
+    <p v-else-if="profileError" class="rounded-sm bg-negative-bg px-3 py-2 text-body text-negative-text">
+      {{ convexErrorMessage(profileError, 'That profile could not be loaded.') }}
+    </p>
 
     <p v-else-if="!profile" class="text-body text-ink-secondary">
       That person record could not be found.

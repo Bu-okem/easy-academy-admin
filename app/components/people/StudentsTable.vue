@@ -8,7 +8,7 @@ const emit = defineEmits<{ select: [userId: Id<'users'>] }>()
 const { can } = useViewer()
 
 const pageSize = 8
-const { page, rows, isPending, goTo } = useCursorPages(api.people.listStudents, pageSize)
+const { page, rows, error, isPending, goTo } = useCursorPages(api.people.listStudents, pageSize)
 
 type Row = (typeof rows.value)[number]
 
@@ -36,6 +36,12 @@ function recordAttendance(row: Row) {
 
 <template>
   <div>
+    <p
+      v-if="error"
+      class="mb-4 rounded-sm bg-negative-bg px-4 py-3 text-body text-negative-text"
+    >
+      {{ convexErrorMessage(error, 'Students could not be loaded.') }}
+    </p>
     <DataTable
     :columns="columns"
     :rows="rows"

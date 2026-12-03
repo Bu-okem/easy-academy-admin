@@ -7,7 +7,7 @@ const selectedSection = ref<string>('')
 const { can } = useViewer()
 
 const { data: sections } = useConvexQuery(api.timetable.sections)
-const { data: results, isPending } = useConvexQuery(
+const { data: results, isPending, error: resultsError } = useConvexQuery(
   api.results.forClass,
   computed(() => ({
     classSectionId: selectedSection.value === ''
@@ -42,6 +42,10 @@ const columns: DataTableColumn<Row>[] = [
 /** Whichever row is mid-request, so only its own buttons go quiet. */
 const busy = ref<string | null>(null)
 const problem = ref<string | null>(null)
+
+watch(selectedSection, () => {
+  problem.value = null
+})
 
 function messageFrom(error: unknown): string {
   const data = (error as { data?: unknown })?.data
@@ -241,7 +245,15 @@ useHead({ title: 'Results' })
       class="mb-4 rounded-sm bg-negative-bg px-4 py-3 text-body text-negative-text"
     >{{ problem }}</p>
 
+    <p
+      v-if="resultsError"
+      class="mb-4 rounded-lg bg-negative-bg px-6 py-4 text-body text-negative-text shadow-card"
+    >
+      {{ convexErrorMessage(resultsError, 'Results could not be loaded.') }}
+    </p>
+
     <DataTable
+      v-else
       :columns="columns"
       :rows="results?.rows ?? []"
       :row-key="(row) => row.studentId"
@@ -285,7 +297,7 @@ useHead({ title: 'Results' })
             v-if="can('results.calculate') && !row.isPublished"
             type="button"
             class="rounded-md px-2 py-1 text-caption font-medium text-brass transition-colors hover:bg-page disabled:text-ink-disabled"
-            :disabled="busy === row.studentId"
+            :disabled="busy === row.studentId || calculatingAll || publishingAll"
             @click="calculateFor(row)"
           >{{ row.summaryId ? 'Recalculate' : 'Calculate' }}</button>
 
@@ -293,7 +305,7 @@ useHead({ title: 'Results' })
             v-if="can('results.publish') && row.summaryId && !row.isPublished"
             type="button"
             class="rounded-md px-2 py-1 text-caption font-medium text-brass transition-colors hover:bg-page disabled:text-ink-disabled"
-            :disabled="busy === row.studentId"
+            :disabled="busy === row.studentId || calculatingAll || publishingAll"
             @click="publishFor(row)"
           >Publish</button>
 
@@ -301,7 +313,7 @@ useHead({ title: 'Results' })
             v-if="can('results.publish') && row.isPublished"
             type="button"
             class="rounded-md px-2 py-1 text-caption font-medium text-ink-secondary transition-colors hover:bg-page disabled:text-ink-disabled"
-            :disabled="busy === row.studentId"
+            :disabled="busy === row.studentId || calculatingAll || publishingAll"
             @click="withdrawFor(row)"
           >Withdraw</button>
         </span>

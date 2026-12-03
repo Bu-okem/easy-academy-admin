@@ -6,7 +6,7 @@ const filterSection = ref('')
 
 const { data: sections } = useConvexQuery(api.timetable.sections)
 const { data: teachers } = useConvexQuery(api.people.teacherOptions)
-const { data: behavior, isPending } = useConvexQuery(
+const { data: behavior, isPending, error: behaviorError } = useConvexQuery(
   api.operations.behavior,
   computed(() => ({
     classSectionId: filterSection.value === ''
@@ -51,7 +51,7 @@ const studentId = ref('')
 const teacherId = ref('')
 const recordType = ref('merit')
 const severity = ref('2')
-const incidentDate = ref(new Date().toISOString().slice(0, 10))
+const incidentDate = ref(localIsoDate())
 const description = ref('')
 const actionTaken = ref('')
 const problem = ref<string | null>(null)
@@ -59,10 +59,10 @@ const problem = ref<string | null>(null)
 watch(dialogOpen, (open) => {
   if (!open) return
   studentId.value = ''
-  teacherId.value = ''
+  teacherId.value = teacherOptions.value.length === 1 ? (teacherOptions.value[0]?.value ?? '') : ''
   recordType.value = 'merit'
   severity.value = '2'
-  incidentDate.value = new Date().toISOString().slice(0, 10)
+  incidentDate.value = localIsoDate()
   description.value = ''
   actionTaken.value = ''
   problem.value = null
@@ -120,6 +120,13 @@ async function submit() {
     </div>
 
     <div v-if="isPending" class="h-64 animate-pulse rounded-lg bg-surface shadow-card" aria-busy="true" />
+
+    <p
+      v-else-if="behaviorError"
+      class="rounded-lg bg-negative-bg px-6 py-4 text-body text-negative-text shadow-card"
+    >
+      {{ convexErrorMessage(behaviorError, 'Behaviour records could not be loaded.') }}
+    </p>
 
     <EmptyState
       v-else-if="!behavior"

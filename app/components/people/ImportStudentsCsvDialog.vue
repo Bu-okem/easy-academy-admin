@@ -6,12 +6,14 @@ const open = defineModel<boolean>('open', { required: true })
 const { mutate: importStudents, isPending } = useConvexMutation(api.people.importStudentsCsv)
 
 const rawCsv = ref('')
+const fileInput = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
 const summary = ref<{ inserted: number; skipped: number; errors: string[] } | null>(null)
 
 watch(open, (isOpen) => {
   if (isOpen) {
     rawCsv.value = ''
+    if (fileInput.value) fileInput.value.value = ''
     problem.value = null
     summary.value = null
   }
@@ -62,6 +64,7 @@ function handleFileUpload(event: Event) {
     rawCsv.value = typeof reader.result === 'string' ? reader.result : ''
     problem.value = null
     summary.value = null
+    input.value = ''
   }
   reader.readAsText(file)
 }
@@ -79,6 +82,7 @@ async function submit() {
         ...(row.classSection ? { classSection: row.classSection } : {}),
       })),
     })
+    rawCsv.value = ''
   } catch (error) {
     const data = (error as { data?: { message?: string } })?.data
     problem.value = data?.message ?? 'Could not import students. Please check your CSV.'
@@ -108,6 +112,7 @@ async function submit() {
           Upload CSV file
         </label>
         <input
+          ref="fileInput"
           type="file"
           accept=".csv,text/csv"
           class="block w-full text-caption text-ink-secondary file:mr-3 file:rounded-sm file:border file:border-hairline file:bg-surface file:px-3 file:py-1.5 file:text-caption file:font-medium file:text-ink hover:file:bg-page"

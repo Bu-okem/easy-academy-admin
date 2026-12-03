@@ -23,3 +23,11 @@ export function formatDayMonthYear(iso: string): string | null {
   // Split into parts rather than parsed as a Date, so no timezone can shift the day.
   return `${day} ${MONTHS[month - 1]} ${year}`
 }
+
+/** Formats a Date in the caller's local calendar timezone as "YYYY-MM-DD". */
+export function localIsoDate(date: Date = new Date()): string {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}

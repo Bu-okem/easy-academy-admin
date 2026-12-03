@@ -55,6 +55,18 @@ function switchMode(next: AuthMode) {
   errorMessage.value = null
 }
 
+function backToSignInCredentials() {
+  signInStep.value = 'credentials'
+  verificationCode.value = ''
+  errorMessage.value = null
+}
+
+function backToActivateCredentials() {
+  activateStep.value = 'credentials'
+  verificationCode.value = ''
+  errorMessage.value = null
+}
+
 function extractClerkError(error: unknown): string {
   return formatAuthError(error)
 }
@@ -202,6 +214,36 @@ async function resendCode() {
   }
 }
 
+async function resendResetCode() {
+  if (!isSignInLoaded.value || !signIn.value || isSubmitting.value) return
+  errorMessage.value = null
+  isSubmitting.value = true
+  try {
+    const attempt = await signIn.value.create({
+      identifier: email.value.trim(),
+    })
+
+    const resetFactor = attempt.supportedFirstFactors?.find(
+      (factor) => factor.strategy === 'reset_password_email_code'
+    )
+
+    if (!resetFactor || !('emailAddressId' in resetFactor)) {
+      errorMessage.value =
+        'Password reset by email is not available for this account. Make sure Password login is enabled in Clerk, or use Activate account / Continue with Google.'
+      return
+    }
+
+    await signIn.value.prepareFirstFactor({
+      strategy: 'reset_password_email_code',
+      emailAddressId: resetFactor.emailAddressId,
+    })
+  } catch (error) {
+    errorMessage.value = formatAuthError(error)
+  } finally {
+    isSubmitting.value = false
+  }
+}
+
 async function handleRequestReset() {
   if (!isSignInLoaded.value || !signIn.value || isSubmitting.value) return
   errorMessage.value = null
@@ -230,7 +272,7 @@ async function handleRequestReset() {
     newPassword.value = ''
     resetStep.value = 'confirm'
   } catch (error) {
-    errorMessage.value = extractClerkError(error)
+    errorMessage.value = formatAuthError(error)
   } finally {
     isSubmitting.value = false
   }
@@ -278,7 +320,9 @@ useHead({
         {{
           mode === 'sign-in'
             ? 'Sign in with your school account to continue.'
-            : 'Activate your account using the email added by your school administrator.'
+            : mode === 'reset'
+              ? 'Verify your school email to set or reset your password.'
+              : 'Activate your account using the email added by your school administrator.'
         }}
       </p>
     </div>
@@ -327,7 +371,12 @@ useHead({
         {{ errorMessage }}
       </p>
 
-      <template v-if="mode === 'sign-in' || activateStep === 'credentials'">
+      <template
+        v-if="
+          (mode === 'sign-in' && signInStep === 'credentials') ||
+          (mode === 'activate' && activateStep === 'credentials')
+        "
+      >
         <button
           type="button"
           :disabled="!isSignInLoaded || isSubmitting"
@@ -474,7 +523,7 @@ useHead({
         <button
           type="button"
           class="text-center text-caption text-ink-secondary hover:text-ink"
-          @click="signInStep = 'credentials'"
+          @click="backToSignInCredentials"
         >
           Back to sign in
         </button>
@@ -597,7 +646,7 @@ useHead({
           <button
             type="button"
             class="font-medium text-brass hover:underline"
-            @click="handleRequestReset"
+            @click="resendResetCode"
           >
             Resend code
           </button>
@@ -724,7 +773,7 @@ useHead({
           <button
             type="button"
             class="text-ink-secondary hover:text-ink"
-            @click="activateStep = 'credentials'"
+            @click="backToActivateCredentials"
           >
             Change email
           </button>

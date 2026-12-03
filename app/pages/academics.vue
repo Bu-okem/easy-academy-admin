@@ -26,7 +26,7 @@ const activeTab = computed<TabKey>({
   },
 })
 
-const { data, isPending } = useConvexQuery(api.academics.overview)
+const { data, isPending, error: overviewError } = useConvexQuery(api.academics.overview)
 const { data: teachers } = useConvexQuery(api.people.teacherOptions)
 const { mutate: createYear } = useConvexMutation(api.academics.createYear)
 const { mutate: activateYear } = useConvexMutation(api.academics.activateYear)
@@ -207,21 +207,27 @@ function openFormTeacherDialog(section: {
   formTeacherDialog.value = true
 }
 
-const saveFormTeacher = () => {
-  if (!formTeacherSectionId.value) return
-  return attempt(
-    async () => {
-      await setFormTeacher({
-        classSectionId: formTeacherSectionId.value!,
-        teacherId: formTeacherId.value ? (formTeacherId.value as Id<'teachers'>) : null,
-      })
-      await setRegisterDelegates({
-        classSectionId: formTeacherSectionId.value!,
-        teacherIds: delegateTeacherIds.value as Id<'teachers'>[],
-      })
-    },
-    () => (formTeacherDialog.value = false)
-  )
+const savingFormTeacher = ref(false)
+const saveFormTeacher = async () => {
+  if (!formTeacherSectionId.value || savingFormTeacher.value) return
+  savingFormTeacher.value = true
+  try {
+    await attempt(
+      async () => {
+        await setFormTeacher({
+          classSectionId: formTeacherSectionId.value!,
+          teacherId: formTeacherId.value ? (formTeacherId.value as Id<'teachers'>) : null,
+        })
+        await setRegisterDelegates({
+          classSectionId: formTeacherSectionId.value!,
+          teacherIds: delegateTeacherIds.value as Id<'teachers'>[],
+        })
+      },
+      () => (formTeacherDialog.value = false)
+    )
+  } finally {
+    savingFormTeacher.value = false
+  }
 }
 
 const bellScheduleDialog = ref(false)
@@ -282,10 +288,12 @@ const savePeriod = () =>
   )
 
 async function removePeriod(period: { id: Id<'periods'>; name: string }, clearPlacedSlots = false) {
-  removePeriodMessage.value = null
+  if (!clearPlacedSlots) removePeriodMessage.value = null
+  problem.value = null
   try {
     await deletePeriod({ periodId: period.id, clearPlacedSlots })
     removePeriodTarget.value = null
+    removePeriodMessage.value = null
   } catch (error) {
     const data = (error as { data?: { code?: string; message?: string } })?.data
     if (data?.code === 'periodInUse') {
@@ -372,8 +380,17 @@ const anyModalOpen = computed(
     roomDialog.value ||
     periodDialog.value ||
     bandDialog.value ||
-    promoteDialog.value
+    promoteDialog.value ||
+    formTeacherDialog.value ||
+    bellScheduleDialog.value ||
+    removePeriodTarget.value !== null
 )
+
+watch(anyModalOpen, (isOpen, wasOpen) => {
+  if (wasOpen && !isOpen) {
+    problem.value = null
+  }
+})
 
 useHead({ title: 'Academics' })
 </script>
@@ -399,6 +416,13 @@ useHead({ title: 'Academics' })
     >{{ problem }}</p>
 
     <div v-if="isPending" class="h-64 animate-pulse rounded-lg bg-surface shadow-card" aria-busy="true" />
+
+    <p
+      v-else-if="overviewError"
+      class="rounded-lg bg-negative-bg px-6 py-4 text-body text-negative-text shadow-card"
+    >
+      {{ convexErrorMessage(overviewError, 'Academic settings could not be loaded.') }}
+    </p>
 
     <!-- Years & terms -->
     <div v-else-if="activeTab === 'calendar'" role="tabpanel" aria-labelledby="academics-tab-calendar">
@@ -787,10 +811,13 @@ useHead({ title: 'Academics' })
     <AppModal
       :open="removePeriodTarget !== null"
       title="Period has placed lessons"
-      @update:open="(val) => { if (!val) removePeriodTarget = null }"
+      @update:open="(val) => { if (!val) { removePeriodTarget = null; removePeriodMessage = null } }"
     >
       <p class="text-body text-ink-secondary">
         {{ removePeriodMessage }}
+      </p>
+      <p v-if="problem" class="mt-3 rounded-sm bg-negative-bg px-3 py-2 text-caption text-negative-text">
+        {{ problem }}
       </p>
       <template #footer>
         <AppButton variant="secondary" @click="removePeriodTarget = null">Cancel</AppButton>
@@ -842,7 +869,9 @@ useHead({ title: 'Academics' })
       </form>
       <template #footer>
         <AppButton variant="secondary" @click="formTeacherDialog = false">Cancel</AppButton>
-        <AppButton @click="saveFormTeacher">Save</AppButton>
+        <AppButton :disabled="savingFormTeacher" @click="saveFormTeacher">
+          {{ savingFormTeacher ? 'Saving…' : 'Save' }}
+        </AppButton>
       </template>
     </AppModal>
 

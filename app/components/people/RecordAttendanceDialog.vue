@@ -40,7 +40,7 @@ watch(
   ([isOpen]) => {
     if (!isOpen) return
     status.value = props.student?.attendance ?? ''
-    teacherId.value = ''
+    teacherId.value = teacherOptions.value.length === 1 ? (teacherOptions.value[0]?.value ?? '') : ''
     remarks.value = ''
     problem.value = null
   }
@@ -66,7 +66,7 @@ async function submit() {
       classSectionId: props.student.classSectionId!,
       teacherId: teacherId.value as Id<'teachers'>,
       termId: calendar.value!.termId!,
-      attendanceDate: new Date().toISOString().slice(0, 10),
+      attendanceDate: localIsoDate(),
       status: status.value as 'present' | 'absent' | 'late' | 'excused',
       remarks: remarks.value.trim() === '' ? undefined : remarks.value.trim(),
     })

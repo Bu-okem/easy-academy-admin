@@ -55,12 +55,14 @@ watch(open, (isOpen) => {
   targetSectionId.value = props.sections[1]?.id ?? props.sections[0]?.id ?? ''
 })
 
+let rosterRequestSeq = 0
 async function loadRoster() {
   if (!open.value || !sourceYearId.value || !sourceSectionId.value || !targetYearId.value) {
     roster.value = []
     selectedStudentIds.value = []
     return
   }
+  const reqId = ++rosterRequestSeq
   loadingRoster.value = true
   problem.value = null
   try {
@@ -69,21 +71,24 @@ async function loadRoster() {
       sourceSectionId: sourceSectionId.value as Id<'classSections'>,
       targetYearId: targetYearId.value as Id<'academicYears'>,
     })
+    if (reqId !== rosterRequestSeq) return
     roster.value = rows
     selectedStudentIds.value = rows
       .filter((row) => !row.alreadyInTarget)
       .map((row) => row.studentId)
   } catch (error) {
+    if (reqId !== rosterRequestSeq) return
     const data = (error as { data?: { message?: string } })?.data
     problem.value = data?.message ?? 'Could not load class roster.'
     roster.value = []
     selectedStudentIds.value = []
   } finally {
-    loadingRoster.value = false
+    if (reqId === rosterRequestSeq) loadingRoster.value = false
   }
 }
 
 watch([open, sourceYearId, sourceSectionId, targetYearId], () => {
+  summary.value = null
   if (open.value) void loadRoster()
 })
 
@@ -208,7 +213,7 @@ async function submit() {
       </div>
 
       <p
-        v-else-if="sourceYearId && sourceSectionId && targetYearId"
+        v-else-if="!problem && sourceYearId && sourceSectionId && targetYearId"
         class="rounded-sm bg-page px-3.5 py-2.5 text-caption text-ink-secondary"
       >
         No students enrolled in that source class for the selected academic year.

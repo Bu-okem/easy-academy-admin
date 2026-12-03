@@ -8,7 +8,7 @@ const props = defineProps<{
 
 const open = defineModel<boolean>('open', { required: true })
 
-const { data: card, isPending } = useConvexQuery(
+const { data: card, isPending, error: cardError } = useConvexQuery(
   api.results.reportCard,
   computed(() => ({ studentId: props.studentId }))
 )
@@ -132,6 +132,10 @@ function handlePrint() {
 <template>
   <AppModal v-model:open="open" :title="title" wide>
     <div v-if="isPending" class="h-48 animate-pulse rounded-sm bg-page" aria-busy="true" />
+
+    <p v-else-if="cardError" class="rounded-sm bg-negative-bg px-3 py-2 text-body text-negative-text">
+      {{ convexErrorMessage(cardError, 'This report card could not be loaded.') }}
+    </p>
 
     <p v-else-if="!card" class="text-body text-ink-secondary">
       This report card is not available.

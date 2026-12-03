@@ -51,6 +51,15 @@ watch(open, (isOpen) => {
   }
 })
 
+watch(
+  [startTime, lessonCount, lessonDurationMinutes, passingMinutes, timedBreaks, afterLessonBreaks],
+  () => {
+    needsClearConfirmation.value = false
+    problem.value = null
+  },
+  { deep: true }
+)
+
 function switchMode(next: ScheduleMode) {
   mode.value = next
   problem.value = null

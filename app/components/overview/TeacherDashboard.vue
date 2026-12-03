@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { api } from '~~/convex/_generated/api'
 
-const { data, isPending } = useConvexQuery(api.overview.teacherDashboard)
+const { data, isPending, error } = useConvexQuery(api.overview.teacherDashboard)
 
 const kpis = computed(() => {
   if (!data.value) return []
@@ -49,6 +49,13 @@ const kpis = computed(() => {
         class="col-span-12 h-[132px] animate-pulse rounded-lg bg-surface shadow-card md:col-span-6 xl:col-span-4"
       />
     </div>
+
+    <p
+      v-else-if="error"
+      class="rounded-lg bg-negative-bg px-6 py-4 text-body text-negative-text shadow-card"
+    >
+      {{ convexErrorMessage(error, 'Your teacher overview could not be loaded.') }}
+    </p>
 
     <EmptyState
       v-else-if="!data"

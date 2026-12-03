@@ -7,7 +7,7 @@ defineProps<{ total?: number }>()
 const emit = defineEmits<{ select: [userId: Id<'users'>] }>()
 
 const pageSize = 8
-const { page, rows, isPending, goTo } = useCursorPages(api.people.listStaff, pageSize)
+const { page, rows, error, isPending, goTo } = useCursorPages(api.people.listStaff, pageSize)
 
 type Row = (typeof rows.value)[number]
 
@@ -20,8 +20,15 @@ const columns: DataTableColumn<Row>[] = [
 </script>
 
 <template>
-  <DataTable
-    :columns="columns"
+  <div>
+    <p
+      v-if="error"
+      class="mb-4 rounded-sm bg-negative-bg px-4 py-3 text-body text-negative-text"
+    >
+      {{ convexErrorMessage(error, 'Staff could not be loaded.') }}
+    </p>
+    <DataTable
+      :columns="columns"
     :rows="rows"
     :row-key="(row) => row.id"
     :page="page"
@@ -54,4 +61,5 @@ const columns: DataTableColumn<Row>[] = [
       </button>
     </template>
   </DataTable>
+  </div>
 </template>

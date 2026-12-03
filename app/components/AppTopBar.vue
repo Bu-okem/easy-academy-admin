@@ -63,9 +63,9 @@ async function selectYear(yearId: Id<'academicYears'>) {
 
 async function selectRole(targetRole: ViewerRole) {
   roleProblem.value = null
-  activePopover.value = null
   try {
     await switchRole(targetRole)
+    activePopover.value = null
   } catch (error) {
     roleProblem.value = messageFrom(error)
   }

@@ -36,12 +36,12 @@ const activeTab = computed<TabKey>({
 const selectedSection = ref<string>(
   typeof route.query.section === 'string' ? route.query.section : ''
 )
-const date = ref(new Date().toISOString().slice(0, 10))
+const date = ref(localIsoDate())
 const teacherId = ref('')
 
 const { data: sections } = useConvexQuery(api.operations.registerSections)
 const { data: teachers } = useConvexQuery(api.people.teacherOptions)
-const { data: register, isPending } = useConvexQuery(
+const { data: register, isPending, error: registerError } = useConvexQuery(
   api.operations.register,
   computed(() => ({
     classSectionId: selectedSection.value === ''
@@ -83,6 +83,8 @@ watch(
 
 /** Working copy: what the register will say when saved. */
 const marks = ref<Record<string, Status>>({})
+const marksDirty = ref(false)
+const loadedRegisterKey = ref('')
 
 // Start from what is already recorded. Students with no entry are left unset
 // rather than defaulted to present - marking someone present by inaction is
@@ -90,7 +92,16 @@ const marks = ref<Record<string, Status>>({})
 watch(
   register,
   (value) => {
-    if (!value) return
+    if (!value) {
+      marks.value = {}
+      marksDirty.value = false
+      loadedRegisterKey.value = ''
+      return
+    }
+    const key = `${value.section.id}::${value.attendanceDate}`
+    if (key === loadedRegisterKey.value && marksDirty.value) return
+    loadedRegisterKey.value = key
+    marksDirty.value = false
     const next: Record<string, Status> = {}
     for (const student of value.students) {
       if (student.status) next[student.studentId] = student.status
@@ -107,10 +118,22 @@ const allMarked = computed(() => total.value > 0 && markedCount.value === total.
 const problem = ref<string | null>(null)
 const saved = ref<string | null>(null)
 
+watch([selectedSection, date], () => {
+  problem.value = null
+  saved.value = null
+  marksDirty.value = false
+})
+
+function setMark(studentId: string, status: Status) {
+  marks.value[studentId] = status
+  marksDirty.value = true
+}
+
 function markAll(status: Status) {
   const next: Record<string, Status> = {}
   for (const student of register.value?.students ?? []) next[student.studentId] = status
   marks.value = next
+  marksDirty.value = true
 }
 
 function messageFrom(error: unknown): string {
@@ -134,6 +157,7 @@ async function save() {
         status,
       })),
     })
+    marksDirty.value = false
     saved.value = `${result.recorded} recorded, ${result.corrected} corrected.`
   } catch (error) {
     problem.value = messageFrom(error)
@@ -168,8 +192,15 @@ useHead({ title: 'Operations' })
 
       <div v-if="isPending" class="h-64 animate-pulse rounded-lg bg-surface shadow-card" aria-busy="true" />
 
+      <p
+        v-else-if="registerError"
+        class="rounded-lg bg-negative-bg px-6 py-4 text-body text-negative-text shadow-card"
+      >
+        {{ convexErrorMessage(registerError, 'The register could not be loaded.') }}
+      </p>
+
       <EmptyState v-else-if="!register" icon="calendar"
-        message="You are not assigned as a form teacher or substitute attendance recorder for any class this term." />
+        message="No active class register is available for you to take this term." />
 
       <EmptyState v-else-if="register.students.length === 0" icon="users"
         message="Nobody is enrolled in this class, so there is no register to take." />
@@ -236,7 +267,7 @@ useHead({ title: 'Operations' })
                   ? 'bg-brass text-white'
                   : 'text-ink-secondary hover:bg-page'
                   " :aria-pressed="marks[student.studentId] === option.value"
-                @click="marks[student.studentId] = option.value">{{ option.label }}</button>
+                @click="setMark(student.studentId, option.value)">{{ option.label }}</button>
             </span>
           </li>
         </ul>

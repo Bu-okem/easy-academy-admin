@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDayMonthYear } from './dates'
+import { formatDayMonthYear, localIsoDate } from './dates'
 
 describe('formatDayMonthYear', () => {
   it('formats a date without a leading zero on the day', () => {
@@ -30,5 +30,12 @@ describe('formatDayMonthYear', () => {
   it('rejects an impossible month or day', () => {
     expect(formatDayMonthYear('2009-13-01')).toBeNull()
     expect(formatDayMonthYear('2009-01-00')).toBeNull()
+  })
+})
+
+describe('localIsoDate', () => {
+  it('formats local year, month, and day padded as YYYY-MM-DD', () => {
+    expect(localIsoDate(new Date(2026, 2, 5, 23, 55))).toBe('2026-03-05')
+    expect(localIsoDate(new Date(2026, 11, 31, 0, 15))).toBe('2026-12-31')
   })
 })

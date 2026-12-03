@@ -27,10 +27,13 @@ watch(role, (nextRole) => {
   if (nextRole !== 'teacher') viewMode.value = 'class'
 })
 
-// Live clock for highlighting today's row and the currently active period.
+// Live clock for highlighting today's row and the currently active period (client-only after mount to avoid SSR hydration mismatches).
+const hasMounted = ref(false)
 const now = ref(new Date())
 let clockTimer: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
+  hasMounted.value = true
+  now.value = new Date()
   clockTimer = setInterval(() => {
     now.value = new Date()
   }, 60_000)
@@ -39,7 +42,7 @@ onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer)
 })
 
-const todayDay = computed(() => DAY_NAMES[now.value.getDay()] ?? '')
+const todayDay = computed(() => (hasMounted.value ? (DAY_NAMES[now.value.getDay()] ?? '') : ''))
 const currentClock = computed(() => {
   const h = String(now.value.getHours()).padStart(2, '0')
   const m = String(now.value.getMinutes()).padStart(2, '0')
@@ -47,6 +50,7 @@ const currentClock = computed(() => {
 })
 
 const isTodayActiveOnTimetable = computed(() => {
+  if (!hasMounted.value) return false
   if (todayDay.value === 'Sunday') return false
   if (todayDay.value === 'Saturday') {
     return viewMode.value === 'mine' ? myHasSaturdaySlots.value : classHasSaturdaySlots.value
@@ -60,7 +64,7 @@ const isCurrentPeriod = (period: { startTime: string; endTime: string }) =>
   currentClock.value < period.endTime
 
 const { data: sections } = useConvexQuery(api.timetable.sections)
-const { data: grid, isPending } = useConvexQuery(
+const { data: grid, isPending, error: gridError } = useConvexQuery(
   api.timetable.grid,
   computed(() => ({
     classSectionId:
@@ -69,7 +73,7 @@ const { data: grid, isPending } = useConvexQuery(
         : (selectedSection.value as Id<'classSections'>),
   }))
 )
-const { data: myGrid, isPending: myGridPending } = useConvexQuery(api.timetable.myGrid)
+const { data: myGrid, isPending: myGridPending, error: myGridError } = useConvexQuery(api.timetable.myGrid)
 
 const sectionOptions = computed(() =>
   (sections.value ?? []).map((section) => ({ value: section.id, label: section.name }))
@@ -183,6 +187,9 @@ function openCell(day: Day, period: { id: string; name: string; isBreak: boolean
   dialogOpen.value = true
 }
 
+const activeError = computed(() =>
+  viewMode.value === 'mine' ? myGridError.value : gridError.value
+)
 const activeLoading = computed(() =>
   viewMode.value === 'mine' ? myGridPending.value : isPending.value
 )
@@ -290,6 +297,13 @@ const hasActiveGrid = computed(() =>
       class="h-64 animate-pulse rounded-lg bg-surface shadow-card"
       aria-busy="true"
     />
+
+    <p
+      v-else-if="activeError"
+      class="rounded-lg bg-negative-bg px-6 py-4 text-body text-negative-text shadow-card"
+    >
+      {{ convexErrorMessage(activeError, 'The timetable could not be loaded.') }}
+    </p>
 
     <EmptyState
       v-else-if="!hasActiveGrid"
