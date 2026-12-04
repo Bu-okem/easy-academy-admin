@@ -3,18 +3,24 @@ import { api } from '~~/convex/_generated/api'
 import type { Id } from '~~/convex/_generated/dataModel'
 import type { TabDefinition } from '~/components/AppTabs.vue'
 
-const tabs = [
+const allTabs = [
   { key: 'students', label: 'Students' },
   { key: 'teachers', label: 'Teachers' },
   { key: 'staff', label: 'Staff' },
   { key: 'families', label: 'Families' },
 ] as const satisfies readonly TabDefinition[]
 
-type TabKey = (typeof tabs)[number]['key']
+type TabKey = (typeof allTabs)[number]['key']
 
 const route = useRoute()
 const router = useRouter()
-const { can } = useViewer()
+const { can, role } = useViewer()
+
+const tabs = computed(() =>
+  role.value === 'teacher'
+    ? allTabs.filter((tab) => tab.key === 'students' || tab.key === 'families')
+    : [...allTabs]
+)
 
 // The tab lives in the URL so a view can be linked, bookmarked and survive a
 // refresh - an administrator sharing "the staff list" should not send a
@@ -22,7 +28,7 @@ const { can } = useViewer()
 const activeTab = computed<TabKey>({
   get() {
     const raw = Array.isArray(route.query.tab) ? route.query.tab[0] : route.query.tab
-    return tabs.some((tab) => tab.key === raw) ? (raw as TabKey) : 'students'
+    return tabs.value.some((tab) => tab.key === raw) ? (raw as TabKey) : 'students'
   },
   set(key) {
     router.replace({ query: { ...route.query, tab: key } })
@@ -102,8 +108,17 @@ watch(studentDialog, (open) => {
   studentSectionId.value = sectionOptions.value[0]?.value ?? ''
   problem.value = null
 })
-const saveStudent = () =>
-  attempt(
+const saveStudent = () => {
+  if (
+    savingStudent.value ||
+    studentName.value.trim() === '' ||
+    studentEmail.value.trim() === '' ||
+    studentDob.value.trim() === '' ||
+    studentSectionId.value === ''
+  ) {
+    return
+  }
+  return attempt(
     () =>
       createStudent({
         fullName: studentName.value,
@@ -113,6 +128,7 @@ const saveStudent = () =>
       }),
     () => (studentDialog.value = false)
   )
+}
 
 // --- Add elective subject ---------------------------------------------------
 const electiveDialog = ref(false)
@@ -124,8 +140,11 @@ watch(electiveDialog, (open) => {
   electiveSubjectId.value = subjectOptions.value[0]?.value ?? ''
   problem.value = null
 })
-const saveElective = () =>
-  attempt(
+const saveElective = () => {
+  if (savingElective.value || electiveStudentId.value === '' || electiveSubjectId.value === '') {
+    return
+  }
+  return attempt(
     () =>
       enrollStudentSubject({
         studentId: electiveStudentId.value as Id<'students'>,
@@ -133,6 +152,7 @@ const saveElective = () =>
       }),
     () => (electiveDialog.value = false)
   )
+}
 
 // --- Add teacher ------------------------------------------------------------
 const teacherDialog = ref(false)
@@ -146,8 +166,11 @@ watch(teacherDialog, (open) => {
   teacherSpecialization.value = ''
   problem.value = null
 })
-const saveTeacher = () =>
-  attempt(
+const saveTeacher = () => {
+  if (savingTeacher.value || teacherName.value.trim() === '' || teacherEmail.value.trim() === '') {
+    return
+  }
+  return attempt(
     () =>
       createTeacher({
         fullName: teacherName.value,
@@ -157,6 +180,7 @@ const saveTeacher = () =>
       }),
     () => (teacherDialog.value = false)
   )
+}
 
 // --- Assign teacher ---------------------------------------------------------
 const assignDialog = ref(false)
@@ -170,8 +194,11 @@ watch(assignDialog, (open) => {
   assignSectionId.value = ''
   problem.value = null
 })
-const saveAssignment = () =>
-  attempt(
+const saveAssignment = () => {
+  if (savingAssignment.value || assignTeacherId.value === '' || assignSubjectId.value === '') {
+    return
+  }
+  return attempt(
     () =>
       assignTeacher({
         teacherId: assignTeacherId.value as Id<'teachers'>,
@@ -183,6 +210,7 @@ const saveAssignment = () =>
       }),
     () => (assignDialog.value = false)
   )
+}
 
 // --- Add staff --------------------------------------------------------------
 const staffDialog = ref(false)
@@ -198,8 +226,17 @@ watch(staffDialog, (open) => {
   staffDepartment.value = ''
   problem.value = null
 })
-const saveStaff = () =>
-  attempt(
+const saveStaff = () => {
+  if (
+    savingStaff.value ||
+    staffName.value.trim() === '' ||
+    staffEmail.value.trim() === '' ||
+    staffJobTitle.value.trim() === '' ||
+    staffDepartment.value.trim() === ''
+  ) {
+    return
+  }
+  return attempt(
     () =>
       createStaff({
         fullName: staffName.value,
@@ -209,6 +246,7 @@ const saveStaff = () =>
       }),
     () => (staffDialog.value = false)
   )
+}
 
 // --- Link parent & student --------------------------------------------------
 const parentDialog = ref(false)
@@ -222,8 +260,11 @@ watch(parentDialog, (open) => {
   parentStudentId.value = studentOptions.value[0]?.value ?? ''
   problem.value = null
 })
-const saveParent = () =>
-  attempt(
+const saveParent = () => {
+  if (savingParent.value || parentEmail.value.trim() === '' || parentStudentId.value === '') {
+    return
+  }
+  return attempt(
     () =>
       linkParent({
         fullName: parentName.value,
@@ -232,6 +273,7 @@ const saveParent = () =>
       }),
     () => (parentDialog.value = false)
   )
+}
 
 // --- Individual profile modal -----------------------------------------------
 const profileUserId = ref<Id<'users'> | null>(
@@ -271,6 +313,30 @@ watch(profileOpen, (isOpen) => {
   }
 })
 
+// --- Students CSV import / export -------------------------------------------
+const convexClient = useConvexClient()
+const importCsvDialog = ref(false)
+const exportingStudents = ref(false)
+const exportError = ref<string | null>(null)
+
+async function exportStudentsCsv() {
+  if (exportingStudents.value) return
+  exportingStudents.value = true
+  exportError.value = null
+  try {
+    const rows = await convexClient.query(api.people.exportStudents, {})
+    const csv = toCsv(
+      ['Full Name', 'Email', 'Date of Birth', 'Class Section'],
+      rows.map((row) => [row.fullName, row.email, row.dateOfBirth, row.classSection])
+    )
+    downloadCsv('students.csv', csv)
+  } catch (error) {
+    exportError.value = convexErrorMessage(error, 'Could not export student list.')
+  } finally {
+    exportingStudents.value = false
+  }
+}
+
 // Each tab's table owns its own paginated subscription and is mounted only while
 // its tab is active, so exactly one live query runs at a time and switching tabs
 // starts that list cleanly at page one.
@@ -286,6 +352,10 @@ useHead({ title: 'People' })
 
       <div v-if="can('academics.manage')" class="flex flex-wrap items-center gap-2">
         <template v-if="activeTab === 'students'">
+          <AppButton variant="secondary" :disabled="exportingStudents" @click="exportStudentsCsv">
+            {{ exportingStudents ? 'Exporting…' : 'Export CSV' }}
+          </AppButton>
+          <AppButton variant="secondary" @click="importCsvDialog = true">Import CSV</AppButton>
           <AppButton variant="secondary" :disabled="studentOptions.length === 0 || subjectOptions.length === 0"
             @click="electiveDialog = true">Add elective subject</AppButton>
           <AppButton :disabled="sectionOptions.length === 0" @click="studentDialog = true">Enroll student</AppButton>
@@ -305,6 +375,13 @@ useHead({ title: 'People' })
         </AppButton>
       </div>
     </div>
+
+    <p
+      v-if="exportError"
+      class="mb-4 rounded-sm bg-negative-bg px-4 py-3 text-body text-negative-text"
+    >
+      {{ exportError }}
+    </p>
 
     <div role="tabpanel" :aria-labelledby="`people-tab-${activeTab}`">
       <PeopleStudentsTable
@@ -328,6 +405,8 @@ useHead({ title: 'People' })
         @select="openProfile"
       />
     </div>
+
+    <PeopleImportStudentsCsvDialog v-model:open="importCsvDialog" />
 
     <PeopleProfileDialog
       v-if="profileUserId"

@@ -20,6 +20,7 @@ import type * as attendance from "../attendance.js";
 import type * as calendar from "../calendar.js";
 import type * as importDataset from "../importDataset.js";
 import type * as lib_access from "../lib/access.js";
+import type * as lib_attendanceDay from "../lib/attendanceDay.js";
 import type * as lib_calendar from "../lib/calendar.js";
 import type * as lib_formTeacher from "../lib/formTeacher.js";
 import type * as marks from "../marks.js";
@@ -50,6 +51,7 @@ declare const fullApi: ApiFromModules<{
   calendar: typeof calendar;
   importDataset: typeof importDataset;
   "lib/access": typeof lib_access;
+  "lib/attendanceDay": typeof lib_attendanceDay;
   "lib/calendar": typeof lib_calendar;
   "lib/formTeacher": typeof lib_formTeacher;
   marks: typeof marks;

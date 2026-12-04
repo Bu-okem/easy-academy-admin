@@ -142,7 +142,30 @@ const headerCaption = computed(() => {
               Official term grades and remarks from the school
             </p>
           </div>
-          <StatusBadge :status="student.reportCard ? 'published' : 'pending'" />
+          <div class="flex items-center gap-2">
+            <AppButton
+              v-if="student.reportCard"
+              variant="secondary"
+              @click="
+                printReportCard({
+                  studentName: student.fullName,
+                  classSection: student.sectionName,
+                  academicYear: portal.academicYear,
+                  termName: portal.termName ?? 'Current Term',
+                  termGpa: student.reportCard.termGpa,
+                  isPublished: true,
+                  presentDays: student.reportCard.daysPresent ?? student.attendance.counts.present,
+                  absentDays: student.reportCard.daysAbsent ?? student.attendance.counts.absent,
+                  subjects: student.reportCard.subjects,
+                  formTeacherRemark: student.reportCard.formTeacherRemark,
+                  principalRemark: student.reportCard.principalRemark,
+                })
+              "
+            >
+              Print / Save PDF
+            </AppButton>
+            <StatusBadge :status="student.reportCard ? 'published' : 'pending'" />
+          </div>
         </div>
 
         <p v-if="!student.reportCard" class="text-body text-ink-secondary">

@@ -104,6 +104,24 @@ describe('generateBellScheduleByBreakTimes', () => {
     ])
   })
 
+  it('preserves breaks scheduled after the final lesson ends', () => {
+    const result = generateBellScheduleByBreakTimes({
+      startTime: '08:00',
+      lessonCount: 2,
+      lessonDurationMinutes: 45,
+      breaks: [{ name: 'Afternoon Club Break', startTime: '10:00', durationMinutes: 30 }],
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value).toHaveLength(3)
+    expect(result.value[2]).toEqual({
+      name: 'Afternoon Club Break',
+      startTime: '10:00',
+      endTime: '10:30',
+      isBreak: true,
+    })
+  })
+
   it('rejects overlapping breaks', () => {
     const result = generateBellScheduleByBreakTimes({
       startTime: '08:00',

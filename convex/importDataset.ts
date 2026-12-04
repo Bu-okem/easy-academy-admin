@@ -2,7 +2,7 @@ import { v } from 'convex/values'
 import { internalMutation } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { activeTerm } from './lib/calendar'
-import { ensureFormTeacherSubject } from './lib/formTeacher'
+import { ensureFormTeacherSubject, isSystemSubjectCode } from './lib/formTeacher'
 
 const SCHOOL_TABLES = [
   'timetableSlots',
@@ -416,5 +416,167 @@ export const seedFormTeachers = internalMutation({
     }
 
     return { linked }
+  },
+})
+
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'] as const
+
+const LAB_BY_SUBJECT_NAME: Record<string, string> = {
+  Physics: 'Physics Laboratory',
+  Chemistry: 'Chemistry Laboratory',
+  Biology: 'Biology Laboratory',
+  'Computer Studies': 'ICT & Computer Laboratory',
+  'Data Processing': 'ICT & Computer Laboratory',
+  'Agricultural Science': 'Agricultural Science Laboratory',
+  'Basic Technology': 'Basic Technology & Technical Drawing Workshop',
+  'Technical Drawing': 'Basic Technology & Technical Drawing Workshop',
+  'Home Economics': 'Home Economics Laboratory',
+}
+
+/**
+ * Populates Monday–Friday timetable slots for every class section in the active term,
+ * guaranteeing zero teacher, room, or class collisions.
+ */
+export const seedCrestviewTimetable = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const term = await activeTerm(ctx)
+    if (!term) throw new Error('No active term found.')
+
+    const [sections, periodsRaw, classrooms, subjects, assignmentsRaw, existingSlots] =
+      await Promise.all([
+        ctx.db.query('classSections').collect(),
+        ctx.db.query('periods').collect(),
+        ctx.db.query('classrooms').collect(),
+        ctx.db.query('subjects').collect(),
+        ctx.db
+          .query('teachingAssignments')
+          .withIndex('by_term', (q) => q.eq('termId', term._id))
+          .collect(),
+        ctx.db.query('timetableSlots').collect(),
+      ])
+
+    for (const slot of existingSlots) {
+      if (slot.termId === term._id) {
+        await ctx.db.delete(slot._id)
+      }
+    }
+
+    const teachingPeriods = [...periodsRaw]
+      .filter((p) => !p.isBreak)
+      .sort((a, b) => a.startTime.localeCompare(b.startTime))
+
+    const subjectById = new Map(subjects.map((s) => [s._id, s]))
+    const roomByName = new Map(classrooms.map((r) => [r.name, r]))
+
+    // Group eligible teaching assignments by classSectionId (filtering out FORM/REG_DELEGATE)
+    const assignmentsBySection = new Map<
+      Id<'classSections'>,
+      Array<{
+        assignmentId: Id<'teachingAssignments'>
+        teacherId: Id<'teachers'>
+        subjectId: Id<'subjects'>
+        subjectName: string
+      }>
+    >()
+
+    for (const assignment of assignmentsRaw) {
+      if (!assignment.classSectionId) continue
+      const subject = subjectById.get(assignment.subjectId)
+      if (!subject || isSystemSubjectCode(subject.code)) continue
+      const list = assignmentsBySection.get(assignment.classSectionId) ?? []
+      list.push({
+        assignmentId: assignment._id,
+        teacherId: assignment.teacherId,
+        subjectId: assignment.subjectId,
+        subjectName: subject.name,
+      })
+      assignmentsBySection.set(assignment.classSectionId, list)
+    }
+
+    for (const list of assignmentsBySection.values()) {
+      list.sort((a, b) => a.subjectName.localeCompare(b.subjectName))
+    }
+
+    const sortedSections = [...sections].sort((a, b) => a.sectionName.localeCompare(b.sectionName))
+    const sectionCursor = new Map<Id<'classSections'>, number>()
+    let inserted = 0
+
+    for (const day of WEEKDAYS) {
+      const usedSubjectsToday = new Map<Id<'classSections'>, Set<Id<'subjects'>>>()
+
+      for (const period of teachingPeriods) {
+        const busyTeachers = new Set<Id<'teachers'>>()
+        const busyRooms = new Set<Id<'classrooms'>>()
+
+        for (const section of sortedSections) {
+          const candidates = assignmentsBySection.get(section._id) ?? []
+          if (candidates.length === 0) continue
+
+          const homeroom = roomByName.get(section.sectionName) ?? classrooms[0]
+          if (!homeroom) continue
+
+          const todaySet = usedSubjectsToday.get(section._id) ?? new Set<Id<'subjects'>>()
+          usedSubjectsToday.set(section._id, todaySet)
+
+          const startIdx = sectionCursor.get(section._id) ?? 0
+          let chosen: (typeof candidates)[number] | null = null
+          let chosenRoomId: Id<'classrooms'> | null = null
+          let chosenIdx = startIdx
+
+          // Prefer a subject not yet taught today in this section; fall back to any free candidate.
+          for (const requireFreshToday of [true, false]) {
+            if (chosen) break
+            for (let offset = 0; offset < candidates.length; offset++) {
+              const idx = (startIdx + offset) % candidates.length
+              const candidate = candidates[idx]!
+              if (busyTeachers.has(candidate.teacherId)) continue
+              if (requireFreshToday && todaySet.has(candidate.subjectId)) continue
+
+              const preferredLabName = LAB_BY_SUBJECT_NAME[candidate.subjectName]
+              const preferredLab = preferredLabName ? roomByName.get(preferredLabName) : undefined
+              const room =
+                preferredLab && !busyRooms.has(preferredLab._id)
+                  ? preferredLab
+                  : !busyRooms.has(homeroom._id)
+                    ? homeroom
+                    : classrooms.find((r) => !busyRooms.has(r._id))
+
+              if (!room) continue
+              chosen = candidate
+              chosenRoomId = room._id
+              chosenIdx = (idx + 1) % candidates.length
+              break
+            }
+          }
+
+          if (!chosen || !chosenRoomId) continue
+
+          busyTeachers.add(chosen.teacherId)
+          busyRooms.add(chosenRoomId)
+          todaySet.add(chosen.subjectId)
+          sectionCursor.set(section._id, chosenIdx)
+
+          await ctx.db.insert('timetableSlots', {
+            termId: term._id,
+            teachingAssignmentId: chosen.assignmentId,
+            teacherId: chosen.teacherId,
+            classSectionId: section._id,
+            subjectId: chosen.subjectId,
+            classroomId: chosenRoomId,
+            dayOfWeek: day,
+            periodId: period._id,
+          })
+          inserted++
+        }
+      }
+    }
+
+    return {
+      inserted,
+      sections: sortedSections.length,
+      days: WEEKDAYS.length,
+      periodsPerDay: teachingPeriods.length,
+    }
   },
 })

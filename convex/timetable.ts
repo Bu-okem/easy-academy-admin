@@ -1,8 +1,9 @@
 import { ConvexError, v } from 'convex/values'
+import type { Id } from './_generated/dataModel'
 import { mutation, query } from './_generated/server'
 import { requireCapability } from './lib/access'
 import { activeTerm } from './lib/calendar'
-import { FORM_TEACHER_SUBJECT_CODE } from './lib/formTeacher'
+import { getTeacherRecordForUser, isSystemSubjectCode } from './lib/formTeacher'
 import { convexTimetableRepository } from './adapters/timetable'
 import { toConvexId } from './adapters/ids'
 import { asId } from '../domain/ids'
@@ -42,9 +43,14 @@ export const sections = query({
 export const grid = query({
   args: { classSectionId: v.optional(v.id('classSections')) },
   handler: async (ctx, { classSectionId }) => {
-    await requireCapability(ctx, 'timetable.view')
+    const viewer = await requireCapability(ctx, 'timetable.view')
     const term = await activeTerm(ctx)
     if (!term) return null
+
+    const myTeacher =
+      viewer.role === 'teacher'
+        ? await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+        : null
 
     const allSections = await ctx.db.query('classSections').collect()
     const section = classSectionId
@@ -79,6 +85,7 @@ export const grid = query({
           subject: subject?.name ?? 'Unknown subject',
           classroom: classroom?.name ?? 'Unknown room',
           teacher: teacherUser?.fullName ?? 'Unknown teacher',
+          isMine: myTeacher !== null && slot.teacherId === myTeacher._id,
         }
       })
     )
@@ -93,6 +100,64 @@ export const grid = query({
         endTime: period.endTime,
         isBreak: period.isBreak,
       })),
+      slots: placed,
+    }
+  },
+})
+
+/** Personal weekly timetable across all classes for the signed-in teacher. */
+export const myGrid = query({
+  args: {},
+  handler: async (ctx) => {
+    const viewer = await requireCapability(ctx, 'timetable.view')
+    const term = await activeTerm(ctx)
+    if (!term) return null
+
+    const user = await ctx.db.get(viewer.userId as unknown as Id<'users'>)
+    const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+    if (!teacher) return null
+
+    const [periods, slots] = await Promise.all([
+      ctx.db.query('periods').collect(),
+      ctx.db
+        .query('timetableSlots')
+        .withIndex('prevent_teacher_collision', (q) =>
+          q.eq('termId', term._id).eq('teacherId', teacher._id)
+        )
+        .collect(),
+    ])
+
+    const placed = await Promise.all(
+      slots.map(async (slot) => {
+        const [subject, classroom, section] = await Promise.all([
+          ctx.db.get(slot.subjectId),
+          ctx.db.get(slot.classroomId),
+          ctx.db.get(slot.classSectionId),
+        ])
+        return {
+          id: slot._id,
+          dayOfWeek: slot.dayOfWeek,
+          periodId: slot.periodId,
+          classSectionId: slot.classSectionId,
+          subject: subject?.name ?? 'Unknown subject',
+          sectionName: section?.sectionName ?? 'Unknown class',
+          classroom: classroom?.name ?? 'Unknown room',
+        }
+      })
+    )
+
+    return {
+      teacherName: user?.fullName ?? 'My schedule',
+      term: { id: term._id, name: term.name },
+      periods: [...periods]
+        .sort((a, b) => a.startTime.localeCompare(b.startTime))
+        .map((period) => ({
+          id: period._id,
+          name: period.name,
+          startTime: period.startTime,
+          endTime: period.endTime,
+          isBreak: period.isBreak,
+        })),
       slots: placed,
     }
   },
@@ -114,16 +179,18 @@ export const placementOptions = query({
     const described = (
       await Promise.all(
         assignments.map(async (assignment) => {
-          const [subject, teacher] = await Promise.all([
+          const [subject, teacher, section] = await Promise.all([
             ctx.db.get(assignment.subjectId),
             ctx.db.get(assignment.teacherId),
+            assignment.classSectionId ? ctx.db.get(assignment.classSectionId) : null,
           ])
-          if (subject?.code === FORM_TEACHER_SUBJECT_CODE) return null
+          if (isSystemSubjectCode(subject?.code)) return null
           const user = teacher ? await ctx.db.get(teacher.userId) : null
 
           return {
             id: assignment._id,
-            label: `${subject?.name ?? 'Unknown subject'} — ${user?.fullName ?? 'Unknown teacher'}`,
+            classSectionId: assignment.classSectionId ?? null,
+            label: `${subject?.name ?? 'Unknown subject'} — ${user?.fullName ?? 'Unknown teacher'} (${section?.sectionName ?? 'Specialist'})`,
           }
         })
       )
@@ -158,14 +225,40 @@ export const place = mutation({
   },
   handler: async (ctx, args) => {
     await requireCapability(ctx, 'timetable.manage')
-    const assignment = await ctx.db.get(args.assignmentId)
+    const [assignment, period, classSection, classroom] = await Promise.all([
+      ctx.db.get(args.assignmentId),
+      ctx.db.get(args.periodId),
+      ctx.db.get(args.classSectionId),
+      ctx.db.get(args.classroomId),
+    ])
     if (!assignment) {
       throw new ConvexError({ code: 'assignmentNotFound', message: 'That teaching assignment no longer exists.' })
     }
-
-    const period = await ctx.db.get(args.periodId)
-    if (period?.isBreak) {
+    if (!period) {
+      throw new ConvexError({ code: 'periodNotFound', message: 'That period no longer exists.' })
+    }
+    if (period.isBreak) {
       throw new ConvexError({ code: 'periodIsBreak', message: `${period.name} is a break, not a teaching period.` })
+    }
+    if (!classSection) {
+      throw new ConvexError({ code: 'sectionNotFound', message: 'That class section no longer exists.' })
+    }
+    if (!classroom) {
+      throw new ConvexError({ code: 'classroomNotFound', message: 'That classroom no longer exists.' })
+    }
+
+    const subject = await ctx.db.get(assignment.subjectId)
+    if (!subject || isSystemSubjectCode(subject.code)) {
+      throw new ConvexError({
+        code: 'invalidAssignment',
+        message: 'Only subject teaching assignments can be placed on the timetable.',
+      })
+    }
+    if (assignment.classSectionId && assignment.classSectionId !== args.classSectionId) {
+      throw new ConvexError({
+        code: 'sectionMismatch',
+        message: 'That teaching assignment belongs to a different class section.',
+      })
     }
 
     const result = await placeSlot(convexTimetableRepository(ctx.db), {
@@ -196,6 +289,8 @@ export const remove = mutation({
   args: { slotId: v.id('timetableSlots') },
   handler: async (ctx, { slotId }) => {
     await requireCapability(ctx, 'timetable.manage')
-    await ctx.db.delete(toConvexId<'timetableSlots'>(slotId))
+    const convexId = toConvexId<'timetableSlots'>(slotId)
+    const existing = await ctx.db.get(convexId)
+    if (existing) await ctx.db.delete(convexId)
   },
 })

@@ -58,11 +58,18 @@ describe('academics structure', () => {
       if (!missing.ok) expect(missing.error.kind).toBe('gradeNotFound')
 
       const grade = await addGradeLevel(repo, 'Grade 10')
-      if (!grade.ok) return
-      await addClassSection(repo, { gradeLevelId: grade.value, sectionName: '10A' })
-      const dup = await addClassSection(repo, { gradeLevelId: grade.value, sectionName: '10a' })
+      const otherGrade = await addGradeLevel(repo, 'Grade 11')
+      if (!grade.ok || !otherGrade.ok) return
+      await addClassSection(repo, { gradeLevelId: grade.value, sectionName: 'A' })
+      const dup = await addClassSection(repo, { gradeLevelId: grade.value, sectionName: 'a' })
       expect(dup.ok).toBe(false)
       if (!dup.ok) expect(dup.error.kind).toBe('duplicateName')
+
+      const crossGrade = await addClassSection(repo, {
+        gradeLevelId: otherGrade.value,
+        sectionName: 'A',
+      })
+      expect(crossGrade.ok).toBe(true)
     })
   })
 

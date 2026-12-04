@@ -2,7 +2,15 @@ import { paginationOptsValidator } from 'convex/server'
 import { ConvexError, v } from 'convex/values'
 import { mutation, query } from './_generated/server'
 import { requireCapability } from './lib/access'
+import { can } from '../domain/access/policy'
 import { activeTerm, activeYearAndTerm } from './lib/calendar'
+import {
+  getAllowedRegisterSectionIdsForTeacher,
+  getAllowedStudentIdsForTeacher,
+  getTeacherRecordForUser,
+  isSystemSubjectCode,
+} from './lib/formTeacher'
+import type { Viewer } from '../domain/access/policy'
 import { canViewStudentResults } from '../domain/access/policy'
 import { isIsoDate } from '../domain/dates'
 import { asId } from '../domain/ids'
@@ -22,15 +30,93 @@ import type { MutationCtx, QueryCtx } from './_generated/server'
 const usersInRole = (ctx: QueryCtx, role: Doc<'users'>['role']) =>
   ctx.db.query('users').withIndex('by_role', (q) => q.eq('role', role))
 
-/**
- * Counting reads every matching row - Convex has no aggregate count. That is
- * fine at a single school's scale and will not be beyond roughly 16,000 users
- * in one role, at which point these become a maintained counter table.
- */
+async function resolveTeacherScope(ctx: QueryCtx, viewer: Viewer) {
+  if (viewer.role !== 'teacher') return null
+
+  const teacher = await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+  const calendar = await activeYearAndTerm(ctx)
+  if (!teacher || !calendar || !calendar.currentTerm) {
+    return {
+      teacher,
+      allowedStudentIds: new Set<Id<'students'>>(),
+      allowedParentIds: new Set<Id<'users'>>(),
+      allowedSectionIds: new Set<Id<'classSections'>>(),
+    }
+  }
+
+  const [allowedStudentIds, allowedSectionIds] = await Promise.all([
+    getAllowedStudentIdsForTeacher(
+      ctx.db,
+      teacher._id,
+      calendar.activeYear._id,
+      calendar.currentTerm._id
+    ),
+    getAllowedRegisterSectionIdsForTeacher(ctx.db, teacher._id, calendar.currentTerm._id),
+  ])
+
+  const allowedParentIds = new Set<Id<'users'>>()
+  await Promise.all(
+    [...allowedStudentIds].map(async (studentId) => {
+      const links = await ctx.db
+        .query('parentStudentRelations')
+        .withIndex('by_student', (q) => q.eq('studentId', studentId))
+        .collect()
+      for (const link of links) {
+        allowedParentIds.add(link.parentId)
+      }
+    })
+  )
+
+  return {
+    teacher,
+    allowedStudentIds,
+    allowedParentIds,
+    allowedSectionIds,
+  }
+}
+
+async function hydrateStudentRow(ctx: QueryCtx, user: Doc<'users'>, student: Doc<'students'> | null) {
+  const section = student?.currentClassSectionId
+    ? await ctx.db.get(student.currentClassSectionId)
+    : null
+
+  const attendance =
+    student && student.currentClassSectionId
+      ? await ctx.db
+          .query('attendanceRecords')
+          .withIndex('unique_daily_attendance', (q) =>
+            q
+              .eq('studentId', student._id)
+              .eq('classSectionId', student.currentClassSectionId as Id<'classSections'>)
+              .eq('attendanceDate', today())
+          )
+          .first()
+      : null
+
+  return {
+    id: user._id,
+    fullName: user.fullName,
+    studentId: student?._id ?? null,
+    classSectionId: student?.currentClassSectionId ?? null,
+    classSection: section?.sectionName ?? null,
+    dateOfBirth: student?.dateOfBirth ?? null,
+    attendance: attendance?.status ?? null,
+  }
+}
+
 export const counts = query({
   args: {},
   handler: async (ctx) => {
-    await requireCapability(ctx, 'people.view')
+    const viewer = await requireCapability(ctx, 'people.view')
+    const scope = await resolveTeacherScope(ctx, viewer)
+    if (scope) {
+      return {
+        students: scope.allowedStudentIds.size,
+        teachers: 0,
+        staff: 0,
+        families: scope.allowedParentIds.size,
+      }
+    }
 
     return {
       students: (await usersInRole(ctx, 'student').collect()).length,
@@ -46,7 +132,25 @@ const today = () => new Date().toISOString().slice(0, 10)
 export const listStudents = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
-    await requireCapability(ctx, 'people.view')
+    const viewer = await requireCapability(ctx, 'people.view')
+    const scope = await resolveTeacherScope(ctx, viewer)
+
+    if (scope) {
+      const scopedRows = (
+        await Promise.all(
+          [...scope.allowedStudentIds].map(async (studentId) => {
+            const student = await ctx.db.get(studentId)
+            const user = student ? await ctx.db.get(student.userId) : null
+            return user ? await hydrateStudentRow(ctx, user, student) : null
+          })
+        )
+      )
+        .filter((row): row is NonNullable<typeof row> => row !== null)
+        .sort((a, b) => a.fullName.localeCompare(b.fullName))
+
+      return { page: scopedRows, isDone: true, continueCursor: '' }
+    }
+
     const users = await usersInRole(ctx, 'student').paginate(paginationOpts)
 
     const rows = await Promise.all(
@@ -55,34 +159,7 @@ export const listStudents = query({
           .query('students')
           .withIndex('by_user', (q) => q.eq('userId', user._id))
           .first()
-
-        const section = student?.currentClassSectionId
-          ? await ctx.db.get(student.currentClassSectionId)
-          : null
-
-        // Today's register entry, if one has been taken for this student.
-        const attendance =
-          student && student.currentClassSectionId
-            ? await ctx.db
-                .query('attendanceRecords')
-                .withIndex('unique_daily_attendance', (q) =>
-                  q
-                    .eq('studentId', student._id)
-                    .eq('classSectionId', student.currentClassSectionId as Id<'classSections'>)
-                    .eq('attendanceDate', today())
-                )
-                .first()
-            : null
-
-        return {
-          id: user._id,
-          fullName: user.fullName,
-          studentId: student?._id ?? null,
-          classSectionId: student?.currentClassSectionId ?? null,
-          classSection: section?.sectionName ?? null,
-          dateOfBirth: student?.dateOfBirth ?? null,
-          attendance: attendance?.status ?? null,
-        }
+        return await hydrateStudentRow(ctx, user, student)
       })
     )
 
@@ -93,7 +170,10 @@ export const listStudents = query({
 export const listTeachers = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
-    await requireCapability(ctx, 'people.view')
+    const viewer = await requireCapability(ctx, 'people.view')
+    if (viewer.role === 'teacher') {
+      return { page: [], isDone: true, continueCursor: '' }
+    }
     const users = await usersInRole(ctx, 'teacher').paginate(paginationOpts)
 
     // The term everything is counted against, resolved once for the whole page.
@@ -116,19 +196,23 @@ export const listTeachers = query({
                 .collect()
             : []
 
-        const subjects = await Promise.all(
-          assignments.map(async (a) => (await ctx.db.get(a.subjectId))?.name ?? null)
-        )
+        const subjects = (
+          await Promise.all(
+            assignments.map(async (a) => {
+              const subject = await ctx.db.get(a.subjectId)
+              if (!subject || isSystemSubjectCode(subject.code)) return null
+              return { name: subject.name, sectionId: a.classSectionId ?? null }
+            })
+          )
+        ).filter((item): item is NonNullable<typeof item> => item !== null)
 
         return {
           id: user._id,
           fullName: user.fullName,
           specialization: teacher?.specialization ?? null,
           // Distinct: a teacher taking one subject with three classes lists it once.
-          subjects: [...new Set(subjects.filter((name): name is string => name !== null))].join(', '),
-          classCount: new Set(
-            assignments.map((a) => a.classSectionId).filter(Boolean)
-          ).size,
+          subjects: [...new Set(subjects.map((item) => item.name))].join(', '),
+          classCount: new Set(subjects.map((item) => item.sectionId).filter(Boolean)).size,
         }
       })
     )
@@ -140,7 +224,10 @@ export const listTeachers = query({
 export const listStaff = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
-    await requireCapability(ctx, 'people.view')
+    const viewer = await requireCapability(ctx, 'people.view')
+    if (viewer.role === 'teacher') {
+      return { page: [], isDone: true, continueCursor: '' }
+    }
     const users = await usersInRole(ctx, 'staff').paginate(paginationOpts)
 
     const rows = await Promise.all(
@@ -166,7 +253,42 @@ export const listStaff = query({
 export const listFamilies = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
-    await requireCapability(ctx, 'people.view')
+    const viewer = await requireCapability(ctx, 'people.view')
+    const scope = await resolveTeacherScope(ctx, viewer)
+
+    if (scope) {
+      const scopedRows = (
+        await Promise.all(
+          [...scope.allowedParentIds].map(async (parentId) => {
+            const parent = await ctx.db.get(parentId)
+            if (!parent) return null
+            const links = await ctx.db
+              .query('parentStudentRelations')
+              .withIndex('by_parent', (q) => q.eq('parentId', parent._id))
+              .collect()
+            const children = await Promise.all(
+              links
+                .filter((link) => scope.allowedStudentIds.has(link.studentId))
+                .map(async (link) => {
+                  const student = await ctx.db.get(link.studentId)
+                  const user = student ? await ctx.db.get(student.userId) : null
+                  return user?.fullName ?? null
+                })
+            )
+            return {
+              id: parent._id,
+              parentName: parent.fullName,
+              children: children.filter((name): name is string => name !== null),
+            }
+          })
+        )
+      )
+        .filter((row): row is NonNullable<typeof row> => row !== null)
+        .sort((a, b) => a.parentName.localeCompare(b.parentName))
+
+      return { page: scopedRows, isDone: true, continueCursor: '' }
+    }
+
     const users = await usersInRole(ctx, 'parent').paginate(paginationOpts)
 
     const rows = await Promise.all(
@@ -207,7 +329,12 @@ export const listFamilies = query({
 export const teacherOptions = query({
   args: {},
   handler: async (ctx) => {
-    await requireCapability(ctx, 'people.view')
+    const viewer = await requireCapability(ctx, 'people.view')
+    if (viewer.role === 'teacher') {
+      const me = await ctx.db.get(viewer.userId as unknown as Id<'users'>)
+      const teacher = me ? await getTeacherRecordForUser(ctx.db, me._id) : null
+      return me && teacher ? [{ id: teacher._id, name: me.fullName }] : []
+    }
     const users = await usersInRole(ctx, 'teacher').collect()
 
     const options = await Promise.all(
@@ -244,16 +371,40 @@ const roleLabel: Record<Doc<'users'>['role'], string> = {
 export const search = query({
   args: { term: v.string() },
   handler: async (ctx, { term }) => {
-    await requireCapability(ctx, 'people.view')
+    const viewer = await requireCapability(ctx, 'people.view')
     const needle = term.trim().toLowerCase()
     if (needle.length < 2) return []
+
+    const scope = await resolveTeacherScope(ctx, viewer)
+    const allowedStudentUserIds = new Set<Id<'users'>>()
+    if (scope) {
+      await Promise.all(
+        [...scope.allowedStudentIds].map(async (studentId) => {
+          const student = await ctx.db.get(studentId)
+          if (student) allowedStudentUserIds.add(student.userId)
+        })
+      )
+    }
 
     const [users, sections] = await Promise.all([
       ctx.db.query('users').collect(),
       ctx.db.query('classSections').collect(),
     ])
 
-    const userMatches = users
+    const visibleUsers = scope
+      ? users.filter(
+          (user) =>
+            user._id === (viewer.userId as unknown as Id<'users'>) ||
+            (user.role === 'student' && allowedStudentUserIds.has(user._id)) ||
+            (user.role === 'parent' && scope.allowedParentIds.has(user._id))
+        )
+      : users
+
+    const visibleSections = scope
+      ? sections.filter((section) => scope.allowedSectionIds.has(section._id))
+      : sections
+
+    const userMatches = visibleUsers
       .filter(
         (user) =>
           user.fullName.toLowerCase().includes(needle) ||
@@ -267,7 +418,7 @@ export const search = query({
         to: `${roleTab[user.role]}&profile=${user._id}`,
       }))
 
-    const sectionMatches = sections
+    const sectionMatches = visibleSections
       .filter((section) => section.sectionName.toLowerCase().includes(needle))
       .sort((a, b) => a.sectionName.localeCompare(b.sectionName))
       .map((section) => ({
@@ -297,6 +448,34 @@ export const profile = query({
     const viewer = await requireCapability(ctx, 'people.view')
     const user = await ctx.db.get(userId)
     if (!user) return null
+
+    const scope = await resolveTeacherScope(ctx, viewer)
+    if (scope && user._id !== (viewer.userId as unknown as Id<'users'>)) {
+      if (user.role === 'student') {
+        const student = await ctx.db
+          .query('students')
+          .withIndex('by_user', (q) => q.eq('userId', user._id))
+          .first()
+        if (!student || !scope.allowedStudentIds.has(student._id)) {
+          throw new ConvexError({
+            code: 'forbidden',
+            message: 'You can only view profiles of students in your form or classes you teach.',
+          })
+        }
+      } else if (user.role === 'parent') {
+        if (!scope.allowedParentIds.has(user._id)) {
+          throw new ConvexError({
+            code: 'forbidden',
+            message: 'You can only view guardians of students you teach.',
+          })
+        }
+      } else {
+        throw new ConvexError({
+          code: 'forbidden',
+          message: 'You do not have access to this profile.',
+        })
+      }
+    }
 
     const calendar = await activeYearAndTerm(ctx)
     const currentTerm = calendar?.currentTerm ?? null
@@ -559,6 +738,7 @@ export const profile = query({
               ctx.db.get(assignment.subjectId),
               assignment.classSectionId ? ctx.db.get(assignment.classSectionId) : null,
             ])
+            if (isSystemSubjectCode(subject?.code)) return null
             return {
               id: assignment._id,
               subjectName: subject?.name ?? 'Unknown subject',
@@ -567,11 +747,13 @@ export const profile = query({
             }
           })
         )
-      ).sort(
-        (a, b) =>
-          a.subjectName.localeCompare(b.subjectName) ||
-          (a.sectionName ?? '').localeCompare(b.sectionName ?? '')
       )
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .sort(
+          (a, b) =>
+            a.subjectName.localeCompare(b.subjectName) ||
+            (a.sectionName ?? '').localeCompare(b.sectionName ?? '')
+        )
 
       const schedule = (
         await Promise.all(
@@ -625,10 +807,14 @@ export const profile = query({
       }
     }
 
-    const links = await ctx.db
+    const rawLinks = await ctx.db
       .query('parentStudentRelations')
       .withIndex('by_parent', (q) => q.eq('parentId', user._id))
       .collect()
+
+    const links = scope
+      ? rawLinks.filter((link) => scope.allowedStudentIds.has(link.studentId))
+      : rawLinks
 
     const children = (
       await Promise.all(
@@ -666,7 +852,10 @@ export const profile = query({
 export const enrollmentOptions = query({
   args: {},
   handler: async (ctx) => {
-    await requireCapability(ctx, 'people.view')
+    const viewer = await requireCapability(ctx, 'people.view')
+    if (!can(viewer.role, 'academics.manage')) {
+      return { sections: [], subjects: [], students: [] }
+    }
     const [sections, subjects, students] = await Promise.all([
       ctx.db.query('classSections').collect(),
       ctx.db.query('subjects').collect(),
@@ -685,7 +874,7 @@ export const enrollmentOptions = query({
         .map((section) => ({ id: section._id, name: section.sectionName }))
         .sort((a, b) => a.name.localeCompare(b.name)),
       subjects: subjects
-        .filter((subject) => subject.code !== 'FORM')
+        .filter((subject) => !isSystemSubjectCode(subject.code))
         .map((subject) => ({ id: subject._id, name: subject.name, code: subject.code }))
         .sort((a, b) => a.name.localeCompare(b.name)),
       students: hydratedStudents.sort((a, b) => a.name.localeCompare(b.name)),
@@ -964,6 +1153,29 @@ export const updateStudentSection = mutation({
     await ctx.db.patch(args.studentId, {
       currentClassSectionId: args.classSectionId ?? undefined,
     })
+
+    const calendar = await activeYearAndTerm(ctx)
+    if (calendar) {
+      const existingEnrollment = await ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_student_year', (q) =>
+          q.eq('studentId', args.studentId).eq('academicYearId', calendar.activeYear._id)
+        )
+        .first()
+
+      if (args.classSectionId === null) {
+        if (existingEnrollment) await ctx.db.delete(existingEnrollment._id)
+      } else if (existingEnrollment) {
+        await ctx.db.patch(existingEnrollment._id, { classSectionId: args.classSectionId })
+      } else {
+        await ctx.db.insert('studentEnrollments', {
+          studentId: args.studentId,
+          classSectionId: args.classSectionId,
+          academicYearId: calendar.activeYear._id,
+        })
+      }
+    }
+
     return { updated: true }
   },
 })
@@ -1004,5 +1216,139 @@ export const updateStaff = mutation({
       department: requireText(args.department, 'Department'),
     })
     return { updated: true }
+  },
+})
+
+/** Admin-only full student list for CSV export. */
+export const exportStudents = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireCapability(ctx, 'academics.manage')
+    const [users, sections] = await Promise.all([
+      usersInRole(ctx, 'student').collect(),
+      ctx.db.query('classSections').collect(),
+    ])
+    const sectionNameById = new Map(sections.map((s) => [s._id, s.sectionName]))
+
+    const rows = await Promise.all(
+      users.map(async (user) => {
+        const student = await ctx.db
+          .query('students')
+          .withIndex('by_user', (q) => q.eq('userId', user._id))
+          .first()
+        return {
+          fullName: user.fullName,
+          email: user.email,
+          dateOfBirth: student?.dateOfBirth ?? '',
+          classSection: student?.currentClassSectionId
+            ? (sectionNameById.get(student.currentClassSectionId) ?? '')
+            : '',
+        }
+      })
+    )
+
+    return rows.sort(
+      (a, b) =>
+        a.classSection.localeCompare(b.classSection) || a.fullName.localeCompare(b.fullName)
+    )
+  },
+})
+
+/** Admin-only bulk student CSV import (skips duplicate emails and reports per-row errors). */
+export const importStudentsCsv = mutation({
+  args: {
+    rows: v.array(
+      v.object({
+        fullName: v.string(),
+        email: v.string(),
+        dateOfBirth: v.string(),
+        classSection: v.optional(v.string()),
+      })
+    ),
+  },
+  handler: async (ctx, args) => {
+    await requireCapability(ctx, 'academics.manage')
+    const [sections, calendar] = await Promise.all([
+      ctx.db.query('classSections').collect(),
+      activeYearAndTerm(ctx),
+    ])
+
+    const sectionByLower = new Map(
+      sections.map((section) => [section.sectionName.trim().toLowerCase(), section._id])
+    )
+
+    let inserted = 0
+    let skipped = 0
+    const errors: string[] = []
+
+    for (let index = 0; index < args.rows.length; index++) {
+      const row = args.rows[index]!
+      const rowLabel = `Row ${index + 1}`
+      const fullName = row.fullName.trim()
+      const email = row.email.trim().toLowerCase()
+      const dateOfBirth = row.dateOfBirth.trim()
+
+      if (fullName === '') {
+        errors.push(`${rowLabel}: full name is required.`)
+        continue
+      }
+      if (email === '' || !email.includes('@')) {
+        errors.push(`${rowLabel} (${fullName}): valid email is required.`)
+        continue
+      }
+      if (!isIsoDate(dateOfBirth)) {
+        errors.push(`${rowLabel} (${fullName}): date of birth must be YYYY-MM-DD.`)
+        continue
+      }
+
+      const existing = await ctx.db
+        .query('users')
+        .withIndex('by_email', (q) => q.eq('email', email))
+        .first()
+      if (existing) {
+        skipped++
+        continue
+      }
+
+      let classSectionId: Id<'classSections'> | undefined
+      const rawSection = row.classSection?.trim()
+      if (rawSection) {
+        if (!calendar?.activeYear) {
+          errors.push(
+            `${rowLabel} (${fullName}): set an active academic year before enrolling into "${rawSection}".`
+          )
+          continue
+        }
+        classSectionId = sectionByLower.get(rawSection.toLowerCase())
+        if (!classSectionId) {
+          errors.push(`${rowLabel} (${fullName}): unknown class section "${rawSection}".`)
+          continue
+        }
+      }
+
+      const userId = await ctx.db.insert('users', {
+        email,
+        fullName,
+        role: 'student',
+        passwordHash: 'managed-by-clerk',
+      })
+      const studentId = await ctx.db.insert('students', {
+        userId,
+        dateOfBirth,
+        currentClassSectionId: classSectionId,
+      })
+
+      if (classSectionId && calendar?.activeYear) {
+        await ctx.db.insert('studentEnrollments', {
+          studentId,
+          classSectionId,
+          academicYearId: calendar.activeYear._id,
+        })
+      }
+
+      inserted++
+    }
+
+    return { inserted, skipped, errors }
   },
 })

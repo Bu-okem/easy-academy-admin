@@ -7,7 +7,7 @@ const selectedSection = ref<string>('')
 const { can } = useViewer()
 
 const { data: sections } = useConvexQuery(api.timetable.sections)
-const { data: results, isPending } = useConvexQuery(
+const { data: results, isPending, error: resultsError } = useConvexQuery(
   api.results.forClass,
   computed(() => ({
     classSectionId: selectedSection.value === ''
@@ -42,6 +42,10 @@ const columns: DataTableColumn<Row>[] = [
 /** Whichever row is mid-request, so only its own buttons go quiet. */
 const busy = ref<string | null>(null)
 const problem = ref<string | null>(null)
+
+watch(selectedSection, () => {
+  problem.value = null
+})
 
 function messageFrom(error: unknown): string {
   const data = (error as { data?: unknown })?.data
@@ -123,6 +127,66 @@ watch(reportOpen, (isOpen) => {
   if (!isOpen) reportStudentId.value = null
 })
 
+function exportResultsCsv() {
+  if (!results.value) return
+  const headers = ['Student', 'Class', 'Term', 'Subjects Graded', 'GPA', 'Present', 'Absent', 'Status']
+  const rows = results.value.rows.map((row) => [
+    row.fullName,
+    results.value!.section.name,
+    results.value!.term.name,
+    row.subjects,
+    row.termGpa != null ? row.termGpa.toFixed(2) : '',
+    row.daysPresent ?? '',
+    row.daysAbsent ?? '',
+    row.isPublished ? 'Published' : row.summaryId ? 'Draft' : 'Not calculated',
+  ])
+  const slug = results.value.section.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  downloadCsv(`results-${slug}.csv`, toCsv(headers, rows))
+}
+
+const convexClient = useConvexClient()
+const printingPack = ref(false)
+async function printClassPack() {
+  if (!results.value || printingPack.value) return
+  printingPack.value = true
+  problem.value = null
+  try {
+    const pack = await convexClient.query(api.results.classReportCards, {
+      classSectionId: results.value.section.id,
+    })
+    if (!pack || pack.cards.length === 0) {
+      problem.value = 'No report cards are available to print for this class.'
+      return
+    }
+    printReportCards(
+      pack.cards.map((card) => ({
+        studentName: card.studentName,
+        classSection: card.sectionName,
+        academicYear: card.academicYear,
+        termName: card.termName,
+        termGpa: card.termGpa,
+        isPublished: card.isPublished,
+        presentDays: card.daysPresent,
+        absentDays: card.daysAbsent,
+        subjects: card.subjects.map((subject) => ({
+          subjectName: subject.subjectName,
+          subjectCode: subject.subjectCode,
+          cumulativeScore: subject.cumulativeScore,
+          letterGrade: subject.letterGrade,
+          teacherRemark: subject.teacherRemark,
+        })),
+        formTeacherRemark: card.formTeacherRemark,
+        principalRemark: card.principalRemark,
+      })),
+      `Report Cards — ${pack.sectionName} (${pack.termName})`
+    )
+  } catch (error) {
+    problem.value = messageFrom(error)
+  } finally {
+    printingPack.value = false
+  }
+}
+
 useHead({ title: 'Results' })
 </script>
 
@@ -144,6 +208,20 @@ useHead({ title: 'Results' })
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <AppButton
+          variant="secondary"
+          :disabled="printingPack || !results || results.rows.length === 0"
+          @click="printClassPack"
+        >
+          {{ printingPack ? 'Preparing PDF…' : 'Print class pack' }}
+        </AppButton>
+        <AppButton
+          variant="secondary"
+          :disabled="!results || results.rows.length === 0"
+          @click="exportResultsCsv"
+        >
+          Export CSV
+        </AppButton>
         <AppButton
           v-if="can('results.calculate')"
           variant="secondary"
@@ -167,7 +245,15 @@ useHead({ title: 'Results' })
       class="mb-4 rounded-sm bg-negative-bg px-4 py-3 text-body text-negative-text"
     >{{ problem }}</p>
 
+    <p
+      v-if="resultsError"
+      class="mb-4 rounded-lg bg-negative-bg px-6 py-4 text-body text-negative-text shadow-card"
+    >
+      {{ convexErrorMessage(resultsError, 'Results could not be loaded.') }}
+    </p>
+
     <DataTable
+      v-else
       :columns="columns"
       :rows="results?.rows ?? []"
       :row-key="(row) => row.studentId"
@@ -211,7 +297,7 @@ useHead({ title: 'Results' })
             v-if="can('results.calculate') && !row.isPublished"
             type="button"
             class="rounded-md px-2 py-1 text-caption font-medium text-brass transition-colors hover:bg-page disabled:text-ink-disabled"
-            :disabled="busy === row.studentId"
+            :disabled="busy === row.studentId || calculatingAll || publishingAll"
             @click="calculateFor(row)"
           >{{ row.summaryId ? 'Recalculate' : 'Calculate' }}</button>
 
@@ -219,7 +305,7 @@ useHead({ title: 'Results' })
             v-if="can('results.publish') && row.summaryId && !row.isPublished"
             type="button"
             class="rounded-md px-2 py-1 text-caption font-medium text-brass transition-colors hover:bg-page disabled:text-ink-disabled"
-            :disabled="busy === row.studentId"
+            :disabled="busy === row.studentId || calculatingAll || publishingAll"
             @click="publishFor(row)"
           >Publish</button>
 
@@ -227,7 +313,7 @@ useHead({ title: 'Results' })
             v-if="can('results.publish') && row.isPublished"
             type="button"
             class="rounded-md px-2 py-1 text-caption font-medium text-ink-secondary transition-colors hover:bg-page disabled:text-ink-disabled"
-            :disabled="busy === row.studentId"
+            :disabled="busy === row.studentId || calculatingAll || publishingAll"
             @click="withdrawFor(row)"
           >Withdraw</button>
         </span>

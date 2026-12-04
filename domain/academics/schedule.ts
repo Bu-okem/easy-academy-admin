@@ -275,6 +275,17 @@ export function generateBellScheduleByBreakTimes(
     }
   }
 
+  while (breakIndex < parsedBreaks.length) {
+    const remainingBreak = parsedBreaks[breakIndex]!
+    periods.push({
+      name: remainingBreak.name,
+      startTime: toClock(remainingBreak.start),
+      endTime: toClock(remainingBreak.end),
+      isBreak: true,
+    })
+    breakIndex++
+  }
+
   return ok(periods)
 }
 

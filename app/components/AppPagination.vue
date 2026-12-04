@@ -11,6 +11,7 @@ const emit = defineEmits<{ 'update:page': [page: number] }>()
 
 const range = computed(() => pageRange(props.page, props.pageSize, props.total))
 
+const currentPage = computed(() => clampPage(props.page, range.value.lastPage))
 const go = (page: number) => emit('update:page', clampPage(page, range.value.lastPage))
 
 const format = (value: number) => value.toLocaleString('en-GB')
@@ -34,7 +35,7 @@ const format = (value: number) => value.toLocaleString('en-GB')
       </button>
 
       <p>
-        Page <span class="font-semibold text-ink">{{ format(page) }}</span> of
+        Page <span class="font-semibold text-ink">{{ format(currentPage) }}</span> of
         {{ format(range.lastPage) }}
       </p>
 

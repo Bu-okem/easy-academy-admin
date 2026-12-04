@@ -17,6 +17,14 @@ function convexEnv(name: string): string | undefined {
   }
 }
 
+// @artmizu/nuxt-prometheus patches Node's http.ClientRequest at startup, which
+// fails Cloudflare Workers validation on frozen module namespaces.
+const isCloudflareBuild = Boolean(
+  process.env.WORKERS_CI ||
+  process.env.CF_PAGES ||
+  process.env.NITRO_PRESET?.startsWith('cloudflare')
+)
+
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
@@ -27,7 +35,7 @@ export default defineNuxtConfig({
     '@nuxt/hints',
     '@nuxt/icon',
     '@nuxt/image',
-    '@artmizu/nuxt-prometheus',
+    ...(isCloudflareBuild ? [] : ['@artmizu/nuxt-prometheus']),
     '@clerk/nuxt',
     '@nuxtjs/color-mode',
     '@nuxtjs/device',

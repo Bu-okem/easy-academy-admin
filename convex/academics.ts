@@ -4,8 +4,10 @@ import { requireCapability } from './lib/access'
 import { activeTerm } from './lib/calendar'
 import {
   ensureFormTeacherSubject,
-  FORM_TEACHER_SUBJECT_CODE,
+  ensureRegisterDelegateSubject,
   getFormTeacherForSection,
+  getRegisterDelegatesForSection,
+  isSystemSubjectCode,
 } from './lib/formTeacher'
 import { convexAcademicsRepository } from './adapters/academics'
 import { asId } from '../domain/ids'
@@ -32,6 +34,7 @@ import {
   type GeneratedPeriod,
 } from '../domain/academics/schedule'
 import { uncoveredScores } from '../domain/results/gradingScale'
+import { describePromotionProblem, planClassPromotion } from '../domain/academics/promotion'
 
 /** Years with their terms, structure (grades, sections, rooms, periods), subjects and grading bands. */
 export const overview = query({
@@ -90,6 +93,9 @@ export const overview = query({
                 formTeacher: term
                   ? await getFormTeacherForSection(ctx.db, section._id, term._id)
                   : null,
+                registerDelegates: term
+                  ? await getRegisterDelegatesForSection(ctx.db, section._id, term._id)
+                  : [],
               }))
             ),
           }
@@ -108,7 +114,7 @@ export const overview = query({
     return {
       years: withTerms.sort((a, b) => b.name.localeCompare(a.name)),
       subjects: subjects
-        .filter((subject) => subject.code !== FORM_TEACHER_SUBJECT_CODE)
+        .filter((subject) => !isSystemSubjectCode(subject.code))
         .map((subject) => ({ id: subject._id, name: subject.name, code: subject.code }))
         .sort((a, b) => a.name.localeCompare(b.name)),
       gradeLevels,
@@ -164,6 +170,30 @@ export const activateYear = mutation({
     if (!result.ok) {
       throw new ConvexError({ code: result.error.kind, message: describeYearProblem(result.error) })
     }
+
+    // Keep students.currentClassSectionId aligned with the newly activated year's enrollments,
+    // clearing stale sections on students not enrolled in this academic year.
+    const [enrollments, allStudents] = await Promise.all([
+      ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_year', (q) => q.eq('academicYearId', yearId))
+        .collect(),
+      ctx.db.query('students').collect(),
+    ])
+    const enrolledSectionByStudent = new Map(
+      enrollments.map((enrollment) => [enrollment.studentId, enrollment.classSectionId])
+    )
+    await Promise.all(
+      allStudents.map(async (student) => {
+        const nextSectionId = enrolledSectionByStudent.get(student._id)
+        if (student.currentClassSectionId !== nextSectionId) {
+          await ctx.db.patch(student._id, {
+            currentClassSectionId: nextSectionId,
+          })
+        }
+      })
+    )
+
     return result.value.id
   },
 })
@@ -338,6 +368,17 @@ export const updatePeriod = mutation({
       })
     }
 
+    if (!target.isBreak && result.value.isBreak) {
+      const allSlots = await ctx.db.query('timetableSlots').collect()
+      const referencingCount = allSlots.filter((slot) => slot.periodId === args.periodId).length
+      if (referencingCount > 0) {
+        throw new ConvexError({
+          code: 'periodInUse',
+          message: `Cannot mark "${target.name}" as a break while ${referencingCount} placed lesson(s) use it.`,
+        })
+      }
+    }
+
     await ctx.db.patch(args.periodId, result.value)
     return { updated: true }
   },
@@ -383,24 +424,60 @@ async function replaceBellSchedulePeriods(
     ctx.db.query('periods').collect(),
   ])
 
-  if (existingSlots.length > 0 && !clearExistingSlots) {
+  const existingTeaching = [...existingPeriods]
+    .filter((period) => !period.isBreak)
+    .sort((a, b) => a.startTime.localeCompare(b.startTime))
+  const existingBreaks = existingPeriods.filter((period: { isBreak: boolean }) => period.isBreak)
+
+  const nextTeaching = periods.filter((period) => !period.isBreak)
+  const nextBreaks = periods.filter((period) => period.isBreak)
+
+  const removedTeaching = existingTeaching.slice(nextTeaching.length)
+  const removedPeriodIds = new Set([
+    ...removedTeaching.map((period) => period._id),
+    ...existingBreaks.map((period: { _id: string }) => period._id),
+  ])
+
+  const affectedSlots = existingSlots.filter((slot: { periodId: string }) =>
+    removedPeriodIds.has(slot.periodId)
+  )
+
+  if (affectedSlots.length > 0 && !clearExistingSlots) {
     throw new ConvexError({
       code: 'scheduleInUse',
-      message: `${existingSlots.length} placed lesson(s) exist on the timetable. Confirm to clear existing lessons and rebuild the bell schedule.`,
+      message: `Reducing to ${nextTeaching.length} class(es) per day would remove ${affectedSlots.length} placed lesson(s) in the removed trailing period(s). Confirm to remove those lessons and apply the schedule.`,
     })
   }
 
-  for (const slot of existingSlots) {
+  for (const slot of affectedSlots) {
     await ctx.db.delete(slot._id)
   }
-  for (const period of existingPeriods) {
+
+  // Patch existing teaching periods in place so placed timetableSlots keep valid periodIds.
+  const reuseCount = Math.min(existingTeaching.length, nextTeaching.length)
+  for (let i = 0; i < reuseCount; i++) {
+    await ctx.db.patch(existingTeaching[i]._id, nextTeaching[i])
+  }
+
+  for (let i = reuseCount; i < nextTeaching.length; i++) {
+    await ctx.db.insert('periods', nextTeaching[i])
+  }
+
+  for (const period of removedTeaching) {
     await ctx.db.delete(period._id)
   }
-  for (const period of periods) {
+  for (const period of existingBreaks) {
+    await ctx.db.delete(period._id)
+  }
+  for (const period of nextBreaks) {
     await ctx.db.insert('periods', period)
   }
 
-  return { createdCount: periods.length, clearedSlots: existingSlots.length }
+  return {
+    createdCount: periods.length,
+    preservedSlots: existingSlots.length - affectedSlots.length,
+    clearedSlots: affectedSlots.length,
+  }
 }
 
 export const generateBellSchedule = mutation({
@@ -521,5 +598,174 @@ export const setFormTeacher = mutation({
     }
 
     return { updated: true }
+  },
+})
+
+export const setRegisterDelegates = mutation({
+  args: {
+    classSectionId: v.id('classSections'),
+    teacherIds: v.array(v.id('teachers')),
+  },
+  handler: async (ctx, args) => {
+    await requireCapability(ctx, 'academics.manage')
+    const term = await activeTerm(ctx)
+    if (!term) {
+      throw new ConvexError({ code: 'noActiveTerm', message: 'No active term is available.' })
+    }
+
+    const section = await ctx.db.get(args.classSectionId)
+    if (!section) {
+      throw new ConvexError({ code: 'notFound', message: 'Class section not found.' })
+    }
+
+    const uniqueTeacherIds = [...new Set(args.teacherIds)]
+    for (const teacherId of uniqueTeacherIds) {
+      const teacher = await ctx.db.get(teacherId)
+      if (!teacher) {
+        throw new ConvexError({ code: 'notFound', message: 'Teacher not found.' })
+      }
+    }
+
+    const delegateSubjectId = await ensureRegisterDelegateSubject(ctx.db)
+    const existing = await ctx.db
+      .query('teachingAssignments')
+      .withIndex('by_class_term', (q) =>
+        q.eq('classSectionId', args.classSectionId).eq('termId', term._id)
+      )
+      .collect()
+
+    for (const row of existing) {
+      if (row.subjectId === delegateSubjectId) {
+        await ctx.db.delete(row._id)
+      }
+    }
+
+    for (const teacherId of uniqueTeacherIds) {
+      await ctx.db.insert('teachingAssignments', {
+        teacherId,
+        subjectId: delegateSubjectId,
+        classSectionId: args.classSectionId,
+        termId: term._id,
+      })
+    }
+
+    return { updated: true, count: uniqueTeacherIds.length }
+  },
+})
+
+/** Lists students in a source year & class section and flags anyone already enrolled in the target year. */
+export const promotionRoster = query({
+  args: {
+    sourceYearId: v.id('academicYears'),
+    sourceSectionId: v.id('classSections'),
+    targetYearId: v.id('academicYears'),
+  },
+  handler: async (ctx, { sourceYearId, sourceSectionId, targetYearId }) => {
+    await requireCapability(ctx, 'academics.manage')
+    const [sourceEnrollments, targetEnrollments] = await Promise.all([
+      ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_class_year', (q) =>
+          q.eq('classSectionId', sourceSectionId).eq('academicYearId', sourceYearId)
+        )
+        .collect(),
+      ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_year', (q) => q.eq('academicYearId', targetYearId))
+        .collect(),
+    ])
+
+    const alreadyEnrolled = new Set(targetEnrollments.map((row) => row.studentId))
+
+    const rows = await Promise.all(
+      sourceEnrollments.map(async (row) => {
+        const student = await ctx.db.get(row.studentId)
+        const user = student ? await ctx.db.get(student.userId) : null
+        return {
+          studentId: row.studentId,
+          fullName: user?.fullName ?? 'Unknown student',
+          alreadyInTarget: alreadyEnrolled.has(row.studentId),
+        }
+      })
+    )
+
+    return rows.sort((a, b) => a.fullName.localeCompare(b.fullName))
+  },
+})
+
+/** Bulk-promotes or rolls over selected students from one academic year/section into a target year/section. */
+export const promoteStudents = mutation({
+  args: {
+    sourceYearId: v.id('academicYears'),
+    targetYearId: v.id('academicYears'),
+    sourceSectionId: v.id('classSections'),
+    targetSectionId: v.id('classSections'),
+    studentIds: v.array(v.id('students')),
+  },
+  handler: async (ctx, args) => {
+    await requireCapability(ctx, 'academics.manage')
+
+    const [sourceYear, targetYear, sourceSection, targetSection] = await Promise.all([
+      ctx.db.get(args.sourceYearId),
+      ctx.db.get(args.targetYearId),
+      ctx.db.get(args.sourceSectionId),
+      ctx.db.get(args.targetSectionId),
+    ])
+
+    if (!sourceYear || !targetYear) {
+      throw new ConvexError({ code: 'yearNotFound', message: 'Selected academic year was not found.' })
+    }
+    if (!sourceSection || !targetSection) {
+      throw new ConvexError({ code: 'sectionNotFound', message: 'Selected class section was not found.' })
+    }
+
+    const [sourceEnrollments, targetEnrollments] = await Promise.all([
+      ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_class_year', (q) =>
+          q.eq('classSectionId', args.sourceSectionId).eq('academicYearId', args.sourceYearId)
+        )
+        .collect(),
+      ctx.db
+        .query('studentEnrollments')
+        .withIndex('by_year', (q) => q.eq('academicYearId', args.targetYearId))
+        .collect(),
+    ])
+
+    const plan = planClassPromotion({
+      sourceYearId: asId(args.sourceYearId),
+      targetYearId: asId(args.targetYearId),
+      sourceSectionId: asId(args.sourceSectionId),
+      targetSectionId: asId(args.targetSectionId),
+      selectedStudentIds: args.studentIds.map((id) => asId(id)),
+      enrolledInSourceIds: sourceEnrollments.map((row) => asId(row.studentId)),
+      alreadyEnrolledInTargetIds: targetEnrollments.map((row) => asId(row.studentId)),
+    })
+
+    if (!plan.ok) {
+      throw new ConvexError({
+        code: plan.error.kind,
+        message: describePromotionProblem(plan.error),
+      })
+    }
+
+    for (const studentId of plan.value.toEnroll) {
+      const typedStudentId = args.studentIds.find((id) => asId(id) === studentId)!
+      await ctx.db.insert('studentEnrollments', {
+        studentId: typedStudentId,
+        classSectionId: args.targetSectionId,
+        academicYearId: args.targetYearId,
+      })
+      if (targetYear.isActive) {
+        await ctx.db.patch(typedStudentId, {
+          currentClassSectionId: args.targetSectionId,
+        })
+      }
+    }
+
+    return {
+      promoted: plan.value.toEnroll.length,
+      skipped: plan.value.skippedAlreadyEnrolled,
+    }
   },
 })

@@ -30,7 +30,13 @@ const signedInUser = (() => {
   }
 })()
 
+const hasMounted = ref(false)
+onMounted(() => {
+  hasMounted.value = true
+})
+
 const greeting = computed(() => {
+  if (!hasMounted.value) return 'Welcome'
   const hour = new Date().getHours()
   const part = hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'
   const name = signedInUser.value?.firstName ?? signedInUser.value?.fullName
@@ -40,10 +46,15 @@ const greeting = computed(() => {
 // "Tuesday, 11 March · Term 1, Week 4" (DESIGN.md 5.3). The term half comes from
 // the active term, so it is absent rather than invented before one is set up.
 const caption = computed(() => {
+  const stats = data.value
+  if (!hasMounted.value) {
+    if (!stats?.term) return 'School overview'
+    const week = stats.weekOfTerm === null ? '' : `, Week ${stats.weekOfTerm}`
+    return `${stats.term}${week}`
+  }
   const now = new Date()
   const weekday = now.toLocaleDateString('en-GB', { weekday: 'long' })
   const date = now.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })
-  const stats = data.value
 
   if (!stats?.term) return `${weekday}, ${date}`
   const week = stats.weekOfTerm === null ? '' : `, Week ${stats.weekOfTerm}`

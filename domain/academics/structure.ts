@@ -50,7 +50,13 @@ export async function addClassSection(
   if (sectionName === '') return err({ kind: 'nameRequired' })
 
   const existing = await repo.listClassSections()
-  if (existing.some((section) => section.sectionName.toLowerCase() === sectionName.toLowerCase())) {
+  if (
+    existing.some(
+      (section) =>
+        section.gradeLevelId === input.gradeLevelId &&
+        section.sectionName.toLowerCase() === sectionName.toLowerCase()
+    )
+  ) {
     return err({ kind: 'duplicateName', name: sectionName })
   }
 

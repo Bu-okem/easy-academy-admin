@@ -13,6 +13,16 @@ const { data: searchResults, isPending: searchPending } = useConvexQuery(
   computed(() => ({ term: searchTerm.value }))
 )
 
+const resolvedSearchTerm = ref('')
+watch([searchResults, searchPending], ([results, pending]) => {
+  if (!pending && results !== undefined) {
+    resolvedSearchTerm.value = searchTerm.value
+  }
+})
+const showStaleLoading = computed(
+  () => searchPending.value && resolvedSearchTerm.value !== searchTerm.value
+)
+
 const unreadCount = computed(() => attention.value?.length ?? 0)
 const showSearchResults = computed(
   () => activePopover.value === 'search' && query.value.trim().length >= 2
@@ -34,6 +44,7 @@ async function openDestination(to: string, clearSearch = false) {
 }
 
 function submitSearch() {
+  if (showStaleLoading.value) return
   const first = searchResults.value?.[0]
   if (first) openDestination(first.to, true)
 }
@@ -66,7 +77,7 @@ const attentionIcons: Record<string, string> = {
         v-if="showSearchResults"
         class="absolute left-0 right-0 top-full z-30 mt-2 rounded-lg border border-hairline bg-surface p-2 shadow-dropdown"
       >
-        <p v-if="searchPending && !searchResults" class="px-3 py-2 text-caption text-ink-secondary">
+        <p v-if="showStaleLoading || (searchPending && !searchResults)" class="px-3 py-2 text-caption text-ink-secondary">
           Searching…
         </p>
         <ul v-else-if="searchResults && searchResults.length > 0" class="flex flex-col gap-0.5">

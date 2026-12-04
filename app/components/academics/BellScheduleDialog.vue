@@ -51,6 +51,15 @@ watch(open, (isOpen) => {
   }
 })
 
+watch(
+  [startTime, lessonCount, lessonDurationMinutes, passingMinutes, timedBreaks, afterLessonBreaks],
+  () => {
+    needsClearConfirmation.value = false
+    problem.value = null
+  },
+  { deep: true }
+)
+
 function switchMode(next: ScheduleMode) {
   mode.value = next
   problem.value = null
@@ -156,6 +165,16 @@ const preview = computed(() => {
       })
       cursor = lessonEnd
       if (lesson < count) cursor += passing
+    }
+    while (breakIdx < parsedBreaks.length) {
+      const remaining = parsedBreaks[breakIdx]!
+      items.push({
+        name: remaining.name,
+        startTime: toClock(remaining.start),
+        endTime: toClock(remaining.end),
+        isBreak: true,
+      })
+      breakIdx++
     }
     return items
   }
@@ -499,7 +518,7 @@ async function submit(clearExistingSlots = false) {
         :disabled="isPending"
         @click="submit(true)"
       >
-        {{ isPending ? 'Rebuilding…' : 'Clear lessons & rebuild' }}
+        {{ isPending ? 'Applying…' : 'Remove affected lessons & apply' }}
       </AppButton>
       <AppButton
         v-else

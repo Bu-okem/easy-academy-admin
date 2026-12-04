@@ -1,7 +1,9 @@
 import { ConvexError, v } from 'convex/values'
+import type { Id } from './_generated/dataModel'
 import { mutation, query } from './_generated/server'
 import { requireCapability } from './lib/access'
 import { activeTerm } from './lib/calendar'
+import { getTeacherRecordForUser, isSystemSubjectCode } from './lib/formTeacher'
 import { convexMarksRepository } from './adapters/marks'
 import { asId } from '../domain/ids'
 import { addAssessment, describeAssessmentProblem } from '../domain/marks/addAssessment'
@@ -24,35 +26,46 @@ export const sheet = query({
     assessmentId: v.optional(v.id('assessments')),
   },
   handler: async (ctx, args) => {
-    await requireCapability(ctx, 'marks.record')
+    const viewer = await requireCapability(ctx, 'marks.record')
     const term = await activeTerm(ctx)
     if (!term) return null
+
+    const myTeacher =
+      viewer.role === 'teacher'
+        ? await getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>)
+        : null
 
     const termAssignments = await ctx.db
       .query('teachingAssignments')
       .withIndex('by_term', (q) => q.eq('termId', term._id))
       .collect()
 
-    const classAssignments = termAssignments.filter((a) => a.classSectionId !== undefined)
-
-    const hydratedAssignments = await Promise.all(
-      classAssignments.map(async (assignment) => {
-        const [subject, section, teacher] = await Promise.all([
-          ctx.db.get(assignment.subjectId),
-          ctx.db.get(assignment.classSectionId!),
-          ctx.db.get(assignment.teacherId),
-        ])
-        const teacherUser = teacher ? await ctx.db.get(teacher.userId) : null
-
-        return {
-          id: assignment._id,
-          classSectionId: assignment.classSectionId!,
-          subjectName: subject?.name ?? 'Unknown subject',
-          sectionName: section?.sectionName ?? 'Unknown class',
-          teacherName: teacherUser?.fullName ?? 'Unknown teacher',
-        }
-      })
+    const scopedAssignments = termAssignments.filter(
+      (a) => viewer.role !== 'teacher' || (myTeacher !== null && a.teacherId === myTeacher._id)
     )
+
+    const hydratedAssignments = (
+      await Promise.all(
+        scopedAssignments.map(async (assignment) => {
+          const [subject, section, teacher] = await Promise.all([
+            ctx.db.get(assignment.subjectId),
+            assignment.classSectionId ? ctx.db.get(assignment.classSectionId) : null,
+            ctx.db.get(assignment.teacherId),
+          ])
+          if (isSystemSubjectCode(subject?.code)) return null
+          const teacherUser = teacher ? await ctx.db.get(teacher.userId) : null
+
+          return {
+            id: assignment._id,
+            subjectId: assignment.subjectId,
+            classSectionId: assignment.classSectionId ?? null,
+            subjectName: subject?.name ?? 'Unknown subject',
+            sectionName: section?.sectionName ?? 'Specialist / Elective',
+            teacherName: teacherUser?.fullName ?? 'Unknown teacher',
+          }
+        })
+      )
+    ).filter((item): item is NonNullable<typeof item> => item !== null)
 
     const assignments = hydratedAssignments.sort(
       (a, b) =>
@@ -92,17 +105,45 @@ export const sheet = query({
       assessments[0] ??
       null
 
-    const enrolments = await ctx.db
-      .query('studentEnrollments')
-      .withIndex('by_class_year', (q) =>
-        q
-          .eq('classSectionId', selectedAssignment.classSectionId)
-          .eq('academicYearId', term.academicYearId)
+    const [yearOrSectionEnrolments, subjectEnrolmentsAll] = await Promise.all([
+      selectedAssignment.classSectionId
+        ? ctx.db
+            .query('studentEnrollments')
+            .withIndex('by_class_year', (q) =>
+              q
+                .eq('classSectionId', selectedAssignment.classSectionId!)
+                .eq('academicYearId', term.academicYearId)
+            )
+            .collect()
+        : ctx.db
+            .query('studentEnrollments')
+            .withIndex('by_year', (q) => q.eq('academicYearId', term.academicYearId))
+            .collect(),
+      ctx.db.query('studentSubjectEnrollments').collect(),
+    ])
+
+    const enrolledForSubject = new Set(
+      subjectEnrolmentsAll
+        .filter(
+          (row) => row.termId === term._id && row.subjectId === selectedAssignment.subjectId
+        )
+        .map((row) => row.studentId)
+    )
+
+    let targetEnrolments = yearOrSectionEnrolments
+    if (!selectedAssignment.classSectionId) {
+      targetEnrolments = yearOrSectionEnrolments.filter((e) => enrolledForSubject.has(e.studentId))
+    } else {
+      const sectionMatches = yearOrSectionEnrolments.filter((e) =>
+        enrolledForSubject.has(e.studentId)
       )
-      .collect()
+      if (sectionMatches.length > 0) {
+        targetEnrolments = sectionMatches
+      }
+    }
 
     const students = await Promise.all(
-      enrolments.map(async (enrolment) => {
+      targetEnrolments.map(async (enrolment) => {
         const student = await ctx.db.get(enrolment.studentId)
         const user = student ? await ctx.db.get(student.userId) : null
         const mark = selectedAssessment
@@ -143,7 +184,19 @@ export const createAssessment = mutation({
     maxScore: v.number(),
   },
   handler: async (ctx, args) => {
-    await requireCapability(ctx, 'marks.record')
+    const viewer = await requireCapability(ctx, 'marks.record')
+    if (viewer.role === 'teacher') {
+      const [teacher, assignment] = await Promise.all([
+        getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>),
+        ctx.db.get(args.assignmentId),
+      ])
+      if (!teacher || !assignment || assignment.teacherId !== teacher._id) {
+        throw new ConvexError({
+          code: 'forbidden',
+          message: 'You can only create assessments for your own teaching assignments.',
+        })
+      }
+    }
     const result = await addAssessment(convexMarksRepository(ctx.db), {
       assignmentId: asId(args.assignmentId),
       name: args.name,
@@ -162,6 +215,25 @@ export const createAssessment = mutation({
   },
 })
 
+async function requireTeacherOwnsAssessment(
+  ctx: { db: any },
+  viewer: { role: string; userId: string },
+  assessmentId: Id<'assessments'>
+) {
+  if (viewer.role !== 'teacher') return
+  const [teacher, assessment] = await Promise.all([
+    getTeacherRecordForUser(ctx.db, viewer.userId as unknown as Id<'users'>),
+    ctx.db.get(assessmentId),
+  ])
+  const assignment = assessment ? await ctx.db.get(assessment.assignmentId) : null
+  if (!teacher || !assignment || assignment.teacherId !== teacher._id) {
+    throw new ConvexError({
+      code: 'forbidden',
+      message: 'You can only record marks for subjects you teach.',
+    })
+  }
+}
+
 /**
  * Thin adapter: validate, build the repository, call the domain, translate the
  * result. No marking rule lives in this file - see domain/marks.
@@ -174,7 +246,8 @@ export const record = mutation({
     status: markStatus,
   },
   handler: async (ctx, args) => {
-    await requireCapability(ctx, 'marks.record')
+    const viewer = await requireCapability(ctx, 'marks.record')
+    await requireTeacherOwnsAssessment(ctx, viewer, args.assessmentId)
     const result = await recordMark(convexMarksRepository(ctx.db), {
       assessmentId: asId(args.assessmentId),
       studentId: asId(args.studentId),
@@ -206,7 +279,8 @@ export const recordBatch = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    await requireCapability(ctx, 'marks.record')
+    const viewer = await requireCapability(ctx, 'marks.record')
+    await requireTeacherOwnsAssessment(ctx, viewer, args.assessmentId)
     const repo = convexMarksRepository(ctx.db)
     let recorded = 0
     let corrected = 0

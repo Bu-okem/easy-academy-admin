@@ -30,5 +30,9 @@ useHead({ title: computed(() => (isPortalRole.value ? 'Portal' : 'Overview')) })
 
   <PortalFamilyStudentView v-else-if="isPortalRole" />
 
+  <OverviewTeacherDashboard v-else-if="role === 'teacher'" />
+
+  <OverviewStaffDashboardView v-else-if="role === 'staff'" />
+
   <OverviewStaffDashboard v-else />
 </template>
